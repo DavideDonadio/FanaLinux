@@ -98,14 +98,16 @@ class FanatecBase:
 
     def read_rim_fw(self):
         """Rim firmware from the 0.3.0+ sysfs file; None on older drivers."""
-        try:
-            for entry in glob.glob("/sys/bus/hid/devices/*:0EB7:*"):
+        for entry in glob.glob("/sys/bus/hid/devices/*:0EB7:*"):
+            try:
                 path = os.path.join(entry, "fw_version_rim")
                 if os.path.exists(path):
                     with open(path) as f:
-                        return f.read().strip() or None
-        except OSError:
-            pass
+                        val = f.read().strip()
+                        if val:
+                            return val
+            except (OSError, ValueError):
+                continue
         return None
 
     def detect_rim(self) -> FanatecRim | None:
@@ -119,14 +121,14 @@ class FanatecBase:
         return FanatecRim.from_type_id(rim_id)
 
     def _read_sysfs_rim_id(self):
-        try:
-            for entry in glob.glob("/sys/bus/hid/devices/*:0EB7:*"):
+        for entry in glob.glob("/sys/bus/hid/devices/*:0EB7:*"):
+            try:
                 path = os.path.join(entry, "rim_id")
                 if os.path.exists(path):
                     with open(path) as f:
                         return int(f.read().strip())
-        except (OSError, ValueError):
-            pass
+            except (OSError, ValueError):
+                continue
         return None
 
     def _read_stream_rim_id(self):
@@ -154,6 +156,12 @@ class FanatecBase:
 
         try:
             with self._lock:
+                if self._fd is not None:
+                    try:
+                        os.close(self._fd)
+                    except Exception:
+                        pass
+                    self._fd = None
                 self._fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
                 self.hidraw_path = path
                 self.connected = True
@@ -166,7 +174,13 @@ class FanatecBase:
             logger.error(f"Failed to open hidraw node {path}: {e}")
             with self._lock:
                 self.connected = False
+                fd = self._fd
                 self._fd = None
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except Exception:
+                        pass
             return False
 
     def disconnect(self):
@@ -192,22 +206,30 @@ class FanatecBase:
         Returns True if connected and healthy, False otherwise.
         Automatically reconnects if the hardware is plugged back in.
         """
-        if not self.connected or self._fd is None:
+        with self._lock:
+            if not self.connected or self._fd is None:
+                fd = None
+                hidraw_path = None
+            else:
+                fd = self._fd
+                hidraw_path = self.hidraw_path
+
+        if fd is None:
             match = self.find_hidraw_path()
             if match:
                 return self.connect()
             return False
 
-        if not self.hidraw_path or not os.path.exists(self.hidraw_path):
+        if not hidraw_path or not os.path.exists(hidraw_path):
             self.disconnect()
             return False
 
         try:
-            _, _, x = select([self._fd], [], [self._fd], 0)
+            _, _, x = select([fd], [], [fd], 0)
             if x:
                 self.disconnect()
                 return False
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError):
             self.disconnect()
             return False
         return True
@@ -255,7 +277,8 @@ class FanatecBase:
 
     def set_revleds(self, colors: list[tuple[int, int, int]]):
         """Set the multi-color RevLEDs on the rim (count from detected rim)."""
-        count = self.rim.rev_leds if self.rim else 9
+        rim = self.rim
+        count = rim.rev_leds if rim else 9
         buf = [REPORT_ID_DIRECT_DRIVE, CMD_LED_MC, LED_SUB_RPM]
         for r, g, b in colors[:count]:
             val = encode_bgr565(r, g, b)
@@ -266,7 +289,8 @@ class FanatecBase:
 
     def set_flagleds(self, colors: list[tuple[int, int, int]]):
         """Set the Flag LEDs on the rim (count from detected rim)."""
-        count = self.rim.flag_leds if self.rim else 6
+        rim = self.rim
+        count = rim.flag_leds if rim else 6
         buf = [REPORT_ID_DIRECT_DRIVE, CMD_LED_MC, LED_SUB_FLAGS]
         for r, g, b in colors[:count]:
             val = encode_bgr565(r, g, b)

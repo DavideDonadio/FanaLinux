@@ -28,7 +28,8 @@ class DynamicFFBView(Adw.PreferencesPage):
         self.telemetry_mgr = telemetry_mgr
         self.on_toast_requested = on_toast_requested
         self.settings: DynamicFFBSettings = load_dynamic_ffb_settings()
-
+        self._slider_controls: list[tuple[str, Gtk.Adjustment, Gtk.Label, str]] = []
+        self._resetting = False
 
         self._build_ui()
 
@@ -146,25 +147,32 @@ class DynamicFFBView(Adw.PreferencesPage):
         def _on_val_changed(v):
             v = int(v)
             row_lbl.set_text(f"{v}{unit}")
+            if self._resetting:
+                return
             setattr(self.settings, attr_name, v)
             self._save()
 
-        box, _adj, row_lbl = slider_cluster(
+        box, adj, row_lbl = slider_cluster(
             float(min_val), float(max_val), float(step),
             float(getattr(self.settings, attr_name, min_val)),
             unit=unit, width=220, badge_width=8,
             on_change=_on_val_changed,
         )
+        self._slider_controls.append((attr_name, adj, row_lbl, unit))
         row.add_suffix(box)
         return row
 
     def _on_speed_toggle(self, switch, state):
+        if self._resetting:
+            return
         self.settings.speed_sensitive_enabled = state
         self._save()
         if self.on_toast_requested:
             self.on_toast_requested(f"Speed-Sensitive Damper: {'Active' if state else 'Disabled'}")
 
     def _on_reverse_toggle(self, switch, state):
+        if self._resetting:
+            return
         self.settings.reverse_damper_enabled = state
         self._save()
         if self.on_toast_requested:
@@ -173,9 +181,17 @@ class DynamicFFBView(Adw.PreferencesPage):
     def _on_reset_clicked(self, btn):
         default = DynamicFFBSettings()
         self.settings = default
+        self._resetting = True
+        try:
+            for attr_name, adj, row_lbl, unit in self._slider_controls:
+                val = getattr(default, attr_name)
+                adj.set_value(float(val))
+                row_lbl.set_text(f"{int(val)}{unit}")
+            self.speed_sw.set_active(default.speed_sensitive_enabled)
+            self.rev_sw.set_active(default.reverse_damper_enabled)
+        finally:
+            self._resetting = False
         self._save()
-        self.speed_sw.set_active(default.speed_sensitive_enabled)
-        self.rev_sw.set_active(default.reverse_damper_enabled)
         if self.on_toast_requested:
             self.on_toast_requested("Dynamic FFB settings reset to defaults")
 

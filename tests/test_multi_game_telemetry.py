@@ -221,8 +221,9 @@ class TestMultiGameTelemetry(unittest.TestCase):
         self.assertEqual(rpm, 11800)
         self.assertEqual(gear, 6)
         self.assertEqual(speed_kmh, 245.0)
-        self.assertTrue(abs_active)
-        self.assertTrue(tc_active)
+        # F1 UDP does not expose live ABS/TC intervention flags (only static assist settings)
+        self.assertFalse(abs_active)
+        self.assertFalse(tc_active)
 
     def test_telemetry_manager_dynamic_switching_and_stop_all(self):
         dev = DummyDevice()
@@ -262,8 +263,8 @@ class TestMultiGameTelemetry(unittest.TestCase):
         pkt[21] = 1                                # ABS on
         pkt[22] = 0                                # TC off
         struct.pack_into("<f", pkt, 68, 7200.0)   # rpm
+        struct.pack_into("<f", pkt, 72, 0.12)     # steer angle
         struct.pack_into("<i", pkt, 76, 4)        # raw gear 4 -> 3rd
-        struct.pack_into("<f", pkt, 24, 0.12)     # steer angle
         parsed = parse_ac_packet(bytes(pkt))
         self.assertIsNotNone(parsed)
         self.assertEqual(parsed["rpm"], 7200)
@@ -287,7 +288,8 @@ class TestMultiGameTelemetry(unittest.TestCase):
         struct.pack_into("<4f", forza_pkt, 84, 0.1, 0.1, 0.2, 0.2)
         struct.pack_into("<4f", forza_pkt, 100, 150.0, 150.0, 150.0, 150.0)
         struct.pack_into("<f", forza_pkt, 256, 50.0) # 50 m/s -> 180 km/h
-        struct.pack_into("<BbBB", forza_pkt, 312, 4, -64, 200, 50) # gear 4 -> 3rd, steer -64
+        struct.pack_into("<BB", forza_pkt, 315, 200, 50) # throttle=200, brake=50
+        struct.pack_into("<Bb", forza_pkt, 319, 3, -64)  # gear 3 -> 3rd, steer -64
 
         client.process_packet(bytes(forza_pkt))
         self.assertEqual(len(received), 1)
@@ -305,14 +307,15 @@ class TestMultiGameTelemetry(unittest.TestCase):
             received.append((args, kwargs))
 
         client = ForzaTelemetry(on_telemetry=_cb)
-        # FM7 layout: exactly 311 bytes, speed at offset 244, inputs at offset 307
+        # FM7 layout: exactly 311 bytes, speed at offset 244, throttle/brake at 303, gear/steer at 307
         fm7_pkt = bytearray(311)
         struct.pack_into("<iI3f", fm7_pkt, 0, 1, 1000, 7500.0, 800.0, 6800.0)
         struct.pack_into("<4f", fm7_pkt, 68, 0.05, 0.05, 0.06, 0.06)
         struct.pack_into("<4f", fm7_pkt, 84, 0.1, 0.1, 0.2, 0.2)
         struct.pack_into("<4f", fm7_pkt, 100, 140.0, 140.0, 140.0, 140.0)
         struct.pack_into("<f", fm7_pkt, 244, 45.0) # 45 m/s -> 162 km/h
-        struct.pack_into("<BbBB", fm7_pkt, 307, 3, 32, 180, 0) # gear 3 -> 2nd, steer 32
+        struct.pack_into("<BB", fm7_pkt, 303, 180, 0) # throttle=180, brake=0
+        struct.pack_into("<Bb", fm7_pkt, 307, 2, 32)  # gear 2 -> 2nd, steer 32
 
         client.process_packet(bytes(fm7_pkt))
         self.assertEqual(len(received), 1)

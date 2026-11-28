@@ -13,6 +13,19 @@ from collections.abc import Callable
 logger = logging.getLogger("fanalinux.telemetry.base")
 
 
+class _IgnoredPacket:
+    """Falsy sentinel returned by process_packet() for valid non-telemetry
+    protocol packets (e.g. F1 Car Status or AMS2 non-physics packets).
+    Being falsy preserves `bool(process_packet(...)) is False`, while allowing
+    UdpTelemetryClient._worker() to skip penalizing timeout_count."""
+
+    def __bool__(self):
+        return False
+
+
+PACKET_IGNORED = _IgnoredPacket()
+
+
 class BaseTelemetryClient:
     def __init__(self,
                  on_telemetry: Callable | None = None,
@@ -165,11 +178,17 @@ class UdpTelemetryClient(BaseTelemetryClient):
                     data, _ = self._sock.recvfrom(self.RECV_SIZE)
                     # Only a successfully parsed frame counts as alive: junk
                     # datagrams must neither connect nor sustain the flag.
-                    valid = (len(data) >= self.MIN_PACKET_SIZE
-                             and bool(self.process_packet(data)))
-                    if not valid and len(data) < self.MIN_PACKET_SIZE:
+                    # Valid non-telemetry protocol packets return PACKET_IGNORED
+                    # so they neither connect nor flap timeout_count.
+                    if len(data) < self.MIN_PACKET_SIZE:
                         self._handle_short_packet(data)
-                    if valid:
+                        result = False
+                    else:
+                        result = self.process_packet(data)
+
+                    if result is PACKET_IGNORED:
+                        continue
+                    if result:
                         timeout_count = 0
                         if not self.is_connected:
                             self.is_connected = True

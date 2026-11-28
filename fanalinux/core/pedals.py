@@ -204,7 +204,11 @@ class PedalMapper:
                 ready, _, _ = select.select([device], [], [], 0.05)
                 if not ready:
                     continue
-                for event in device.read():
+                try:
+                    events = list(device.read())
+                except BlockingIOError:
+                    continue
+                for event in events:
                     if event.type == ecodes.EV_SYN and event.code == ecodes.SYN_DROPPED:
                         dropped = True
                         continue

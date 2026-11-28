@@ -1,0 +1,280 @@
+"""Focused unit tests for UI & Views audit fixes."""
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+os.environ["FANALINUX_NO_UPDATE_CHECK"] = "1"
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk
+
+Adw.init()
+
+
+class TestOverviewAndWindowFixes(unittest.TestCase):
+    def test_overview_accepts_toast_and_clears_update_flag(self):
+        from fanalinux.ui.views.overview import OverviewView
+
+        toasts = []
+        dev = MagicMock(product_id=0x0020, connected=False)
+        view = OverviewView(dev, on_toast_requested=toasts.append)
+        self.assertEqual(view.on_toast_requested, toasts.append)
+
+        view._ff_update_available = True
+        with patch("fanalinux.core.driver_setup.invalidate_installed_version"), \
+             patch("fanalinux.core.driver_setup.installed_version", return_value="0.3.0"):
+            view._finish_driver_install(True, "")
+            self.assertFalse(view._ff_update_available)
+            self.assertEqual(len(toasts), 1)
+            self.assertIn("installed", toasts[0].lower())
+
+            view.set_ff_driver([], has_wheel=False, module_present=True)
+            self.assertFalse(view.ff_btn.get_visible())
+
+    def test_rim_badge_clears_warning_classes(self):
+        from fanalinux.ui.views.overview import OverviewView
+
+        dev = MagicMock(product_id=0x0020, connected=False)
+        view = OverviewView(dev)
+
+        view._set_rim_badge("Requires FFB driver")
+        self.assertTrue(view.rim_dot.has_css_class("status-dot-warning"))
+        self.assertTrue(view.rim_badge.has_css_class("warning"))
+
+        view._set_rim_badge("Not detected")
+        self.assertFalse(view.rim_dot.has_css_class("status-dot-warning"))
+        self.assertFalse(view.rim_badge.has_css_class("warning"))
+        self.assertTrue(view.rim_dot.has_css_class("status-dot-offline"))
+        self.assertTrue(view.rim_badge.has_css_class("error"))
+
+    def test_window_wires_overview_toast_and_removes_timers_on_close(self):
+        from fanalinux.ui.window import MainWindow
+
+        win = MainWindow()
+        self.assertEqual(win.overview_view.on_toast_requested, win.show_toast)
+        self.assertIsNotNone(win._flush_timer_id)
+        self.assertIsNotNone(win._hw_check_timer_id)
+
+        flush_id = win._flush_timer_id
+        hw_id = win._hw_check_timer_id
+
+        with patch("fanalinux.ui.window.GLib.source_remove", wraps=GLib.source_remove) as mock_remove:
+            win._on_close(None)
+            removed = [call.args[0] for call in mock_remove.call_args_list]
+            self.assertIn(flush_id, removed)
+            self.assertIn(hw_id, removed)
+
+        self.assertIsNone(win._flush_timer_id)
+        self.assertIsNone(win._hw_check_timer_id)
+
+
+class TestDynamicFFBFixes(unittest.TestCase):
+    def test_reset_updates_all_sliders_without_redundant_saves(self):
+        from fanalinux.core.dynamic_ffb import DynamicFFBSettings
+        from fanalinux.ui.views.dynamic_ffb import DynamicFFBView
+
+        custom = DynamicFFBSettings(
+            speed_sensitive_enabled=True,
+            speed_threshold_min=200,
+            speed_threshold_max=350,
+            damper_effect_range=90,
+            damper_effect_strength=75,
+            reverse_damper_enabled=True,
+            reverse_damper_strength=80,
+            reverse_fade_in=8,
+        )
+        toasts = []
+        with patch("fanalinux.ui.views.dynamic_ffb.load_dynamic_ffb_settings", return_value=custom), \
+             patch("fanalinux.ui.views.dynamic_ffb.save_dynamic_ffb_settings") as mock_save:
+            view = DynamicFFBView(MagicMock(), on_toast_requested=toasts.append)
+            self.assertEqual(len(view._slider_controls), 6)
+            mock_save.reset_mock()
+
+            view._on_reset_clicked(None)
+
+            default = DynamicFFBSettings()
+            self.assertEqual(mock_save.call_count, 1)
+            for attr_name, adj, row_lbl, unit in view._slider_controls:
+                expected = getattr(default, attr_name)
+                self.assertEqual(int(adj.get_value()), expected, f"Adjustment mismatch for {attr_name}")
+                self.assertEqual(row_lbl.get_text(), f"{expected}{unit}", f"Label mismatch for {attr_name}")
+            self.assertEqual(view.speed_sw.get_active(), default.speed_sensitive_enabled)
+            self.assertEqual(view.rev_sw.get_active(), default.reverse_damper_enabled)
+            self.assertEqual(toasts, ["Dynamic FFB settings reset to defaults"])
+
+
+class TestProfilesFixes(unittest.TestCase):
+    def _make_detector(self):
+        det = MagicMock()
+        det.enabled = True
+        det.fallback_preset = "CustomToDelete"
+        det.game_mappings = {
+            "ac": {"preset": "CustomToDelete", "enabled": True, "auto_telemetry": True},
+        }
+        det.get_all_games.return_value = [
+            {
+                "id": "ac",
+                "name": "Assetto Corsa",
+                "has_telemetry": True,
+                "telemetry_type": "ac_udp",
+                "default_preset": "Default",
+            },
+            {
+                "id": "rfactor2",
+                "name": "rFactor 2",
+                "has_telemetry": True,
+                "telemetry_type": "pulse",
+                "default_preset": "Default",
+            },
+        ]
+        det.get_game_icon_path.return_value = None
+        return det
+
+    def test_refresh_preset_lists_preserves_reconciled_default(self):
+        from fanalinux.ui.views.profiles import ProfilesView
+
+        det = self._make_detector()
+        initial_presets = ["AAA_First", "CustomToDelete", "Default"]
+        remaining_presets = ["AAA_First", "Default"]
+
+        with patch("fanalinux.ui.views.profiles.list_presets", return_value=initial_presets), \
+             patch.object(ProfilesView, "_pulse_status", return_value=(False, "Not installed")):
+            view = ProfilesView(MagicMock(), MagicMock(), det)
+
+        # Simulate reconcile_deleted_preset("CustomToDelete") -> falls back to "Default"
+        det.game_mappings["ac"]["preset"] = "Default"
+        det.fallback_preset = "Default"
+        det.save_config.reset_mock()
+
+        with patch("fanalinux.ui.views.profiles.list_presets", return_value=remaining_presets):
+            view.refresh_preset_lists()
+
+        self.assertEqual(det.game_mappings["ac"]["preset"], "Default")
+        self.assertEqual(det.fallback_preset, "Default")
+        det.save_config.assert_not_called()
+
+        fb_idx = view.fallback_dropdown.get_selected()
+        self.assertEqual(view.fallback_dropdown.get_model().get_string(fb_idx), "Default")
+
+        ac_entry = next(entry for entry in view._preset_dropdowns if entry[1] == "ac")
+        ac_dd, _gid, _default, ac_exp = ac_entry
+        self.assertEqual(ac_dd.get_model().get_string(ac_dd.get_selected()), "Default")
+        self.assertEqual(ac_exp.get_subtitle(), "Assigned Profile: Default")
+
+    def test_invalid_list_position_is_ignored(self):
+        from fanalinux.ui.views.profiles import ProfilesView
+
+        det = self._make_detector()
+        with patch("fanalinux.ui.views.profiles.list_presets", return_value=["Default"]), \
+             patch.object(ProfilesView, "_pulse_status", return_value=(False, "Not installed")):
+            view = ProfilesView(MagicMock(), MagicMock(), det)
+
+        det.save_config.reset_mock()
+        fake_dd = MagicMock()
+        fake_dd.get_selected.return_value = Gtk.INVALID_LIST_POSITION
+        view._on_fallback_changed(fake_dd, None)
+        det.save_config.assert_not_called()
+
+    def test_pulse_subtitles_escape_markup_and_keep_link(self):
+        from fanalinux.ui.views.profiles import ProfilesView
+
+        det = self._make_detector()
+        unsafe_detail = "Path /games/A & B <test>/Plugins/isiMotor_Pulse.dll"
+        with patch("fanalinux.ui.views.profiles.list_presets", return_value=["Default"]), \
+             patch.object(ProfilesView, "_pulse_status", return_value=(True, unsafe_detail)):
+            view = ProfilesView(MagicMock(), MagicMock(), det)
+
+        row = Adw.ActionRow()
+        exp = Adw.ExpanderRow()
+        with patch.object(ProfilesView, "_pulse_status", return_value=(False, unsafe_detail)):
+            view._on_pulse_uninstalled("rfactor2", exp, row, (False, unsafe_detail))
+        sub_uninst = row.get_subtitle()
+        self.assertIn("https://github.com/marcgardent/isiMotor-Pulse-Plugin", sub_uninst)
+        self.assertIn("A &amp; B &lt;test&gt;", sub_uninst)
+
+        with patch.object(ProfilesView, "_pulse_status", return_value=(False, unsafe_detail)):
+            view._on_pulse_installed("rfactor2", exp, row, (False, unsafe_detail))
+        sub_inst = row.get_subtitle()
+        self.assertIn("https://github.com/marcgardent/isiMotor-Pulse-Plugin", sub_inst)
+        self.assertIn("A &amp; B &lt;test&gt;", sub_inst)
+
+
+class TestTuningFixes(unittest.TestCase):
+    def test_reset_defaults_syncs_slot_and_preset_entry(self):
+        from fanalinux.ui.views.tuning import TuningView
+
+        toasts = []
+        view = TuningView(MagicMock(connected=False), on_toast_requested=toasts.append)
+        view.slot_dropdown.set_selected(3)  # Slot 4
+        view.preset_entry.set_text("Custom GT3")
+        toasts.clear()
+
+        view._on_reset_defaults(None)
+
+        self.assertEqual(view.profile.slot, 1)
+        self.assertEqual(view.slot_dropdown.get_selected(), 0)
+        self.assertEqual(view.preset_entry.get_text(), "Default")
+        self.assertEqual(len(toasts), 1)
+        self.assertIn("Reset parameters", toasts[0])
+
+
+class TestCalibrationFixes(unittest.TestCase):
+    def test_update_steering_returns_after_settle(self):
+        from fanalinux.ui.views.calibration import CalibrationView
+
+        dev = MagicMock(connected=True, active_sen=900)
+        view = CalibrationView(dev)
+        view._settle_pending = True
+        view.evdev_listener = MagicMock()
+
+        idle_calls = []
+        with patch("fanalinux.ui.views.calibration.GLib.idle_add", side_effect=lambda fn, *a: idle_calls.append((fn, a))):
+            view.update_steering(0.5, 49152)
+
+        self.assertFalse(view._settle_pending)
+        view.evdev_listener.set_center_raw.assert_called_once_with(49152)
+        self.assertEqual(len(idle_calls), 1)
+        self.assertEqual(idle_calls[0][0], view.wheel_dial.set_angle)
+        self.assertEqual(idle_calls[0][1], (0.0,))
+
+    def test_disconnected_toggles_return_true_to_veto(self):
+        from fanalinux.ui.views.calibration import CalibrationView
+
+        dev = MagicMock(connected=False)
+        view = CalibrationView(dev)
+        self.assertTrue(view._on_spring_toggled(view.spring_sw, True))
+        self.assertTrue(view._on_friction_toggled(view.friction_sw, True))
+
+    def test_settle_timer_is_cancelled_on_repeat_and_cleared_on_timeout(self):
+        from fanalinux.ui.views.calibration import CalibrationView
+
+        dev = MagicMock(connected=True)
+        view = CalibrationView(dev)
+
+        with patch("fanalinux.ui.views.calibration.threading.Thread"), \
+             patch("fanalinux.ui.views.calibration.GLib.timeout_add_seconds", side_effect=[101, 202]), \
+             patch("fanalinux.ui.views.calibration.GLib.source_remove") as mock_remove:
+            view._on_set_center_clicked()
+            self.assertEqual(view._settle_timer_id, 101)
+            mock_remove.assert_not_called()
+
+            view._on_set_center_clicked()
+            mock_remove.assert_called_once_with(101)
+            self.assertEqual(view._settle_timer_id, 202)
+
+            view._settle_timeout()
+            self.assertIsNone(view._settle_timer_id)
+            self.assertFalse(view._settle_pending)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,7 +7,7 @@ import logging
 import struct
 from collections.abc import Callable
 
-from fanalinux.core.telemetry.base import UdpTelemetryClient
+from fanalinux.core.telemetry.base import PACKET_IGNORED, UdpTelemetryClient
 
 logger = logging.getLogger("fanalinux.telemetry.ams2")
 
@@ -62,13 +62,18 @@ class AMS2Telemetry(UdpTelemetryClient):
         """
         try:
             if len(data) < self.HEADER_SIZE:
-                return
+                return False
 
             p_num, cat_num, p_idx, p_total, packet_type, p_ver = struct.unpack_from(self.HEADER_FORMAT, data, 0)
 
-            # Only eCarPhysics (packet_type == 0) contains live vehicle telemetry
-            if packet_type != 0 or len(data) < self.CAR_PHYSICS_SIZE:
-                return
+            # Only eCarPhysics (packet_type == 0) contains live vehicle telemetry.
+            # Valid non-physics AMS2 packet types (1..8) are ignored without flapping connection.
+            if packet_type != 0:
+                if 1 <= packet_type <= 8:
+                    return PACKET_IGNORED
+                return False
+            if len(data) < self.CAR_PHYSICS_SIZE:
+                return False
 
             # Car state & Flags
             car_flags = struct.unpack_from("<B", data, 17)[0]

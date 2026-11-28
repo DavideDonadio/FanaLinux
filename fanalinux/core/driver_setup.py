@@ -4,11 +4,13 @@ Only the privileged step runs as root (via pkexec, reusing the upstream
 install.sh verbatim); cloning and checks run as the normal user.
 """
 
+import hashlib
 import logging
 import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 
 logger = logging.getLogger("fanalinux.driver_setup")
 
@@ -232,55 +234,84 @@ def run_install(update: bool = False) -> tuple:
         # Raw listdir would try to remove/reinstall those and poison the chain.
         invalidate_installed_version()
         old_versions = sorted(_dkms_versions())
-        removals = " && ".join(
-            f"dkms remove -m hid-fanatec -v {shlex.quote(v)} --all" for v in old_versions)
         # Distro post-transaction hooks (e.g. Fedora's dkms_autoinstaller) may
-        # exit nonzero after doing their job. That noise must not abort the
-        # chain: the module is gone either way, and upstream install.sh refuses
-        # when anything is still listed, so a genuinely stuck removal surfaces
-        # there instead of bricking the rig with no rollback.
-        if removals:
-            removals += " || true"
+        # exit nonzero after doing their job. Each removal is isolated with
+        # `|| true` and chained with `;` so a noisy hook on one version never
+        # skips removing subsequent versions; upstream install.sh refuses if
+        # anything is genuinely still listed.
+        removals = "; ".join(
+            f"(dkms remove -m hid-fanatec -v {shlex.quote(v)} --all || true)"
+            for v in old_versions
+        )
         # Trust boundary: the cache is user-writable, so root never executes
-        # from it. Pin the verified HEAD before auth; the privileged script
-        # copies the tree to a root-owned stage and aborts unless origin, HEAD
-        # and clean status all match. Any post-check tampering changes the hash
-        # or dirties the tree, so it cannot slip through the auth delay.
+        # git or install.sh from it and never touches its .git directory.
+        # Verify the repo as the unprivileged user, export a clean tracked-only
+        # tar archive via `git archive`, hash it with SHA-256, and have the
+        # privileged script copy the archive into a root-owned stage and verify
+        # its SHA-256 before extracting and running install.sh.
+        status = subprocess.run(["git", "-C", CACHE_DIR, "status", "--porcelain"],
+                                capture_output=True, text=True, timeout=30)
+        if status.returncode != 0 or (status.stdout or "").strip():
+            return False, "Refusing: driver cache working tree is dirty; aborting"
         head = subprocess.run(["git", "-C", CACHE_DIR, "rev-parse", "HEAD"],
                               capture_output=True, text=True, timeout=30)
         expected_head = (head.stdout or "").strip()
         if head.returncode != 0 or not expected_head:
             return False, "Cannot fingerprint the driver tree; aborting"
-        stage_check = (f"[ \"$(git -C \"$STAGE\" rev-parse HEAD)\" = {shlex.quote(expected_head)} ]"
-                       f" && [ -z \"$(git -C \"$STAGE\" status --porcelain)\" ]"
-                       f" && [ \"$(git -C \"$STAGE\" remote get-url origin)\" = {shlex.quote(REPO_URL)}"
-                       f" -o \"$(git -C \"$STAGE\" remote get-url origin)\" = {shlex.quote(REPO_URL + '.git')} ]")
-        install_cmd = ("STAGE=$(mktemp -d /root/.fanalinux-driver-XXXXXX)"
-                       " && trap 'rm -rf \"$STAGE\"' EXIT"
-                       f" && cp -a {shlex.quote(CACHE_DIR)}/. \"$STAGE\"/"
-                       " && cd \"$STAGE\""
-                       f" && {stage_check}"
-                       " && bash install.sh")
-        post = "udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw"
-        if removals and old_versions:
-            rollback = " && ".join(
-                # NOTE: `dkms install` takes no --all on some distros; the
-                # current kernel is the one that matters, the rest rebuild
-                # via the autoinstaller hook on boot.
-                f"dkms install -m hid-fanatec -v {shlex.quote(v)}" for v in old_versions)
-            root_cmd = (f"{removals} && (({install_cmd} && {post}) || "
-                        f"{{ echo FANALINUX_ROLLBACK; {rollback}; exit 1; }})")
-        elif removals:
-            root_cmd = f"{removals} && {install_cmd} && {post}"
-        else:
-            root_cmd = f"{install_cmd} && {post}"
-        pkexec_cmd = ["pkexec"]
-        if invoking_user:
-            pkexec_cmd += ["env", f"SUDO_USER={invoking_user}"]
-        pkexec_cmd += ["bash", "-c", root_cmd]
-        emit("Running upstream install.sh as root")
-        r = subprocess.run(pkexec_cmd,
-                           capture_output=True, text=True, timeout=900)
+
+        archive_fd, archive_path = tempfile.mkstemp(
+            prefix="driver-stage-", suffix=".tar", dir=os.path.dirname(LOG_PATH)
+        )
+        os.close(archive_fd)
+        try:
+            arc = subprocess.run(
+                ["git", "-C", CACHE_DIR, "archive", "--format=tar", "-o", archive_path, expected_head],
+                capture_output=True, text=True, timeout=60,
+            )
+            if arc.returncode != 0:
+                emit(arc.stdout + arc.stderr)
+                return False, "Cannot export clean driver archive; aborting"
+            digest = hashlib.sha256()
+            with open(archive_path, "rb") as af:
+                for chunk in iter(lambda: af.read(65536), b""):
+                    digest.update(chunk)
+            expected_sha256 = digest.hexdigest()
+
+            install_cmd = (
+                "STAGE=$(mktemp -d /root/.fanalinux-driver-XXXXXX)"
+                " && trap 'rm -rf \"$STAGE\"' EXIT"
+                f" && cp -- {shlex.quote(archive_path)} \"$STAGE/tree.tar\""
+                f" && printf '%s  %s\\n' {shlex.quote(expected_sha256)} \"$STAGE/tree.tar\" | sha256sum -c -"
+                " && tar -xf \"$STAGE/tree.tar\" -C \"$STAGE\""
+                " && rm -f \"$STAGE/tree.tar\""
+                " && cd \"$STAGE\""
+                " && bash install.sh"
+            )
+            post = "udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw"
+            if removals and old_versions:
+                rollback = " && ".join(
+                    # NOTE: `dkms install` takes no --all on some distros; the
+                    # current kernel is the one that matters, the rest rebuild
+                    # via the autoinstaller hook on boot.
+                    f"dkms install -m hid-fanatec -v {shlex.quote(v)}" for v in old_versions)
+                root_cmd = (f"{{ {removals}; }} && (({install_cmd} && {post}) || "
+                            f"{{ echo FANALINUX_ROLLBACK; {rollback}; exit 1; }})")
+            elif removals:
+                root_cmd = f"{{ {removals}; }} && {install_cmd} && {post}"
+            else:
+                root_cmd = f"{install_cmd} && {post}"
+            pkexec_cmd = ["pkexec"]
+            if invoking_user:
+                pkexec_cmd += ["env", f"SUDO_USER={invoking_user}"]
+            pkexec_cmd += ["bash", "-c", root_cmd]
+            emit("Running upstream install.sh as root")
+            r = subprocess.run(pkexec_cmd,
+                               capture_output=True, text=True, timeout=900)
+        finally:
+            try:
+                os.unlink(archive_path)
+            except OSError:
+                pass
         emit(r.stdout + r.stderr)
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-12:])
         # Distro hook noise can fail an install that actually landed: trust

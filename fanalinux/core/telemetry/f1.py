@@ -8,7 +8,7 @@ import logging
 import struct
 from collections.abc import Callable
 
-from fanalinux.core.telemetry.base import UdpTelemetryClient
+from fanalinux.core.telemetry.base import PACKET_IGNORED, UdpTelemetryClient
 
 logger = logging.getLogger("fanalinux.telemetry.f1")
 
@@ -32,8 +32,6 @@ class F1Telemetry(UdpTelemetryClient):
                          on_car_detected=on_car_detected,
                          default_max_rpm=default_max_rpm)
         self.UDP_PORT = port
-        self._last_abs = False
-        self._last_tc = False
 
     def process_packet(self, data: bytes):
         """Parse F1 UDP packet header and route payload."""
@@ -47,7 +45,7 @@ class F1Telemetry(UdpTelemetryClient):
             # B: m_packetId (byte 5 or 6 depending on header format)
             packet_format = struct.unpack_from("<H", data, 0)[0]
             if packet_format < 2018 or packet_format > 2030:
-                return
+                return False
 
             # In F1 2020..2022 header size is 24 bytes, 2023+ is 29 bytes
             # Packet ID is at byte offset 5 or 6
@@ -59,6 +57,9 @@ class F1Telemetry(UdpTelemetryClient):
                 header_size = 24
                 packet_id = data[5]
                 player_car_index = data[22] if len(data) > 22 else 0
+
+            if len(data) < header_size:
+                return False
 
             if player_car_index > 21:
                 player_car_index = 0
@@ -79,15 +80,18 @@ class F1Telemetry(UdpTelemetryClient):
                     gear = int(struct.unpack_from("<b", data, offset + 15)[0])
                     engine_rpm = int(struct.unpack_from("<H", data, offset + 16)[0])
 
+                    # F1 UDP does not expose live ABS/TC intervention flags
+                    # (CarStatusData only carries static assist settings).
                     self._dispatch_telemetry(
                         rpm=engine_rpm,
                         gear=gear,
                         speed_kmh=speed_kmh,
-                        abs_active=self._last_abs,
-                        tc_active=self._last_tc,
+                        abs_active=False,
+                        tc_active=False,
                         steer_angle=steer
                     )
                     return True
+                return False
 
             # Packet 7: Car Status
             elif packet_id == self.PACKET_ID_CAR_STATUS:
@@ -96,10 +100,6 @@ class F1Telemetry(UdpTelemetryClient):
                 entry_size = max(45, remaining // 22)
                 offset = header_size + (player_car_index * entry_size)
                 if len(data) >= offset + 19:
-                    tc_val = data[offset]
-                    abs_val = data[offset + 1]
-                    self._last_tc = bool(tc_val > 0)
-                    self._last_abs = bool(abs_val > 0)
                     # maxRPM offset is byte 17 across all packed layouts
                     try:
                         max_rpm = struct.unpack_from("<H", data, offset + 17)[0]
@@ -107,6 +107,13 @@ class F1Telemetry(UdpTelemetryClient):
                             self.max_rpm = max_rpm
                     except Exception:
                         pass
+                return PACKET_IGNORED
+
+            # Other valid F1 protocol packet IDs (Motion, Session, Lap Data, etc.)
+            if 0 <= packet_id <= 15:
+                return PACKET_IGNORED
+
+            return False
 
         except Exception as e:
             logger.debug(f"Error parsing F1 packet: {e}")

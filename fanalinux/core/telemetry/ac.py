@@ -29,10 +29,10 @@ def parse_ac_packet(data: bytes) -> dict | None:
             "rpm": int(struct.unpack("<f", data[68:72])[0]),
             # Gear: 0 = R, 1 = N, 2 = 1st, 3 = 2nd...
             "gear": int.from_bytes(data[76:80], byteorder="little") - 1,
-            "steer_angle": float(struct.unpack_from("<f", data, 24)[0]),
-            "wheel_slip": tuple(struct.unpack_from("<4f", data, 56)),
-            "wheel_speed": tuple(struct.unpack_from("<4f", data, 104)),
-            "suspension": tuple(struct.unpack_from("<4f", data, 184)),
+            "steer_angle": float(struct.unpack_from("<f", data, 72)[0]),
+            "wheel_speed": tuple(struct.unpack_from("<4f", data, 84)),
+            "wheel_slip": tuple(struct.unpack_from("<4f", data, 132)),
+            "suspension": tuple(struct.unpack_from("<4f", data, 292)),
         }
     except Exception:
         return None
@@ -61,14 +61,20 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
         if self._sock:
             try:
                 self._send_command(self.DISMISS)
-                self._sock.close()
+            except Exception:
+                pass
+        super().stop()
+        sock = self._sock
+        if sock:
+            try:
+                sock.close()
             except Exception:
                 pass
             self._sock = None
-        super().stop()
 
     def _send_command(self, operation: int):
-        if not self._sock:
+        sock = self._sock
+        if not sock:
             return
         payload = bytearray([
             0x00, 0x00, 0x00, 0x02,  # Identifier
@@ -76,7 +82,7 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
             operation, 0x00, 0x00, 0x00  # Operation ID
         ])
         try:
-            self._sock.sendto(payload, (self.UDP_IP, self.UDP_PORT))
+            sock.sendto(payload, (self.UDP_IP, self.UDP_PORT))
         except Exception:
             pass
 

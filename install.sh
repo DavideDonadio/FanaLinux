@@ -173,28 +173,33 @@ echo ""
 echo -e "${BOLD}${BLUE}--- Hardware Permissions (udev) ---${NC}"
 echo "FanaLinux needs non-root permission to communicate with Fanatec hardware via /dev/hidraw."
 
-UDEV_RULE_SRC="$SRC_DIR/udev/99-fanatec-fanalinux.rules"
-UDEV_TARGET="/etc/udev/rules.d/99-fanatec-fanalinux.rules"
+UDEV_RULE_SRC="$SRC_DIR/udev/70-fanatec-fanalinux.rules"
+UDEV_TARGET="/etc/udev/rules.d/70-fanatec-fanalinux.rules"
+UDEV_LEGACY="/etc/udev/rules.d/99-fanatec-fanalinux.rules"
 
 udev_manual_hint() {
     echo -e "${YELLOW}[!] Skipped udev installation. You can install it manually later with:${NC}"
-    echo "    sudo cp $UDEV_RULE_SRC /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger"
+    echo "    sudo install -m 644 $UDEV_RULE_SRC $UDEV_TARGET && sudo rm -f $UDEV_LEGACY && sudo udevadm control --reload-rules && sudo udevadm trigger"
 }
 
 if [ -f "$UDEV_RULE_SRC" ]; then
-    if [ -f "$UDEV_TARGET" ]; then
-        echo -e "${GREEN}[✓] Udev rules already installed at $UDEV_TARGET${NC}"
+    if [ -f "$UDEV_TARGET" ] && cmp -s "$UDEV_RULE_SRC" "$UDEV_TARGET" && [ ! -f "$UDEV_LEGACY" ]; then
+        echo -e "${GREEN}[✓] Udev rules already up to date at $UDEV_TARGET${NC}"
     elif [ ! -t 0 ]; then
         echo -e "${YELLOW}[!] No terminal: skipping udev installation (needs sudo).${NC}"
         udev_manual_hint
     else
-        echo -e "${YELLOW}Installing udev rule requires sudo access:${NC}"
-        echo "  sudo cp $UDEV_RULE_SRC $UDEV_TARGET"
+        echo -e "${YELLOW}Installing/updating udev rule requires sudo access:${NC}"
+        echo "  sudo install -m 644 $UDEV_RULE_SRC $UDEV_TARGET"
+        if [ -f "$UDEV_LEGACY" ]; then
+            echo "  sudo rm -f $UDEV_LEGACY"
+        fi
         echo "  sudo udevadm control --reload-rules && sudo udevadm trigger"
         echo ""
-        read -rp "Install udev rule now with sudo? (Y/n): " INSTALL_UDEV
+        read -rp "Install/update udev rule now with sudo? (Y/n): " INSTALL_UDEV
         if [[ ! "$INSTALL_UDEV" =~ ^[Nn]$ ]]; then
-            if sudo cp "$UDEV_RULE_SRC" "$UDEV_TARGET" \
+            if sudo install -m 644 "$UDEV_RULE_SRC" "$UDEV_TARGET" \
+                && { [ ! -f "$UDEV_LEGACY" ] || sudo rm -f "$UDEV_LEGACY"; } \
                 && sudo udevadm control --reload-rules \
                 && sudo udevadm trigger; then
                 echo -e "${GREEN}[✓] Udev rule installed and reloaded!${NC}"

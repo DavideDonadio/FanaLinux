@@ -65,8 +65,8 @@ class DynamicFFBEngine:
                 if actual_deg <= half_range:
                     angle_factor = 1.0 - (actual_deg / half_range) * 0.5
                 else:
-                    # Taper off beyond the configured range so cornering feel is preserved
-                    angle_factor = max(0.0, 1.0 - ((actual_deg - half_range) / 30.0))
+                    # Taper off smoothly from 0.5 to 0.0 beyond the configured range
+                    angle_factor = max(0.0, 0.5 * (1.0 - ((actual_deg - half_range) / 30.0)))
 
                 target_damping = int(self.settings.damper_effect_strength * speed_factor * angle_factor)
 
@@ -78,9 +78,9 @@ class DynamicFFBEngine:
             if self.device and self.device.connected and not getattr(self.device, "output_inhibited", False):
                 try:
                     self.device.send_damper_friction(target_damping)
+                    self._last_applied_damping = target_damping
                 except Exception as e:  # noqa: BLE001
                     logger.debug(f"Could not apply dynamic damping: {e}")
-                self._last_applied_damping = target_damping
             else:
                 self._last_applied_damping = -1
 

@@ -392,6 +392,12 @@ class TuningView(Adw.PreferencesPage):
 
     def _on_reset_defaults(self, btn):
         self.profile = TuningProfile()
+        self._slot_silent = True
+        try:
+            self.slot_dropdown.set_selected(self.profile.slot - 1)
+        finally:
+            self._slot_silent = False
+        self.preset_entry.set_text(self.profile.name)
         self._sync_ui_to_profile()
         self._mark_dirty()
         if self.on_toast_requested:

@@ -4,6 +4,7 @@ Includes Adaptive Peak RPM Auto-Calibration and Car Database.
 """
 
 import logging
+import math
 import time
 from typing import Any
 
@@ -169,6 +170,9 @@ class TelemetryManager:
         if not self.enabled or not self.device or not self.device.connected:
             return
 
+        if not math.isfinite(speed_kmh):
+            speed_kmh = 0.0
+
         self._last_frame_at = time.monotonic()
 
         # Adaptive Peak Tracking: learn the car's actual rev ceiling live.
@@ -200,8 +204,18 @@ class TelemetryManager:
                 self.device.set_display_text(speed_txt)
 
         # 2. Update 9 RevLEDs
-        # Scale: rev lights start at 60% of redline and reach full at 96%
-        effective_max = max(3000, self.max_rpm)
+        # Scale: rev lights start at 55% of redline and reach full at 96%.
+        # Prefer protocol-reported max_rpm (e.g. SCS trucks ~2000-2500 RPM, F1 13500 RPM)
+        # without clamping low-rev vehicles up to 3000 RPM.
+        client = getattr(self, "active_client", None)
+        client_max_rpm = getattr(client, "max_rpm", 0) if client is not None else 0
+        client_default_max = getattr(client, "default_max_rpm", None) if client is not None else None
+        if client_max_rpm and client_max_rpm > 0 and client_max_rpm != client_default_max:
+            effective_max = max(500, int(client_max_rpm))
+        elif client_max_rpm and 500 <= client_max_rpm < 3000:
+            effective_max = int(client_max_rpm)
+        else:
+            effective_max = max(3000, self.max_rpm)
         pct = max(0.0, min(1.0, rpm / effective_max))
         
         # Shift spectrum: Green (LED 1..3), Yellow (4..6), Red (7..8), Blue (9)

@@ -37,6 +37,48 @@ ABS_THROTTLE = 0x06 # Clutch / Aux
 
 EV_FF = 0x15
 
+# Standalone Fanatec USB pedal PIDs (must not be bound as the wheelbase node)
+_PEDAL_PIDS = frozenset({0x183B, 0x6204, 0x6205, 0x6206})
+
+_EVIOCGID = (2 << 30) | (8 << 16) | (ord("E") << 8) | 0x02
+
+
+def _eviocgname(size: int) -> int:
+    """Compute EVIOCGNAME(len) ioctl number matching the supplied buffer size."""
+    return (2 << 30) | (size << 16) | (ord("E") << 8) | 0x06
+
+
+def _is_pedal_device(node: str, name: str = "", fd: int | None = None) -> bool:
+    """True when an evdev node represents standalone Fanatec USB pedals."""
+    if "PEDAL" in os.path.basename(node).upper() or "PEDAL" in name.upper():
+        return True
+    owned_fd = None
+    try:
+        target_fd = fd
+        if target_fd is None:
+            owned_fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+            target_fd = owned_fd
+        id_buf = bytearray(8)
+        fcntl.ioctl(target_fd, _EVIOCGID, id_buf)
+        _bustype, _vendor, product, _version = struct.unpack("HHHH", id_buf)
+        if product in _PEDAL_PIDS:
+            return True
+        if not name:
+            name_buf = bytearray(256)
+            fcntl.ioctl(target_fd, _eviocgname(len(name_buf)), name_buf)
+            queried = name_buf.split(b"\x00")[0].decode("utf-8", errors="ignore")
+            if "PEDAL" in queried.upper():
+                return True
+    except OSError:
+        pass
+    finally:
+        if owned_fd is not None:
+            try:
+                os.close(owned_fd)
+            except OSError:
+                pass
+    return False
+
 FF_EFFECT_NAMES = {
     0x50: "Rumble", 0x51: "Periodic", 0x52: "Constant", 0x53: "Spring",
     0x54: "Friction", 0x55: "Damper", 0x56: "Inertia", 0x57: "Ramp",
@@ -89,6 +131,7 @@ class EvdevListener:
         self._running = False
         self._thread: threading.Thread | None = None
         self._fd: int | None = None
+        self._fd_lock = threading.Lock()
         self.device_node: str | None = None
 
         # Steering Calibration Offset (Persistent)
@@ -107,8 +150,19 @@ class EvdevListener:
         """Reset steering center to factory default (32768)."""
         self.set_center_raw(32768)
 
+    def _close_fd(self) -> None:
+        """Close the active evdev descriptor once under lock."""
+        with self._fd_lock:
+            fd = self._fd
+            self._fd = None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+
     def find_device_node(self) -> str | None:
-        """Locate the Fanatec joystick event node with auto-probing."""
+        """Locate the Fanatec wheelbase joystick event node (excluding USB pedals)."""
         # Check by-id symlinks first
         patterns = [
             "/dev/input/by-id/*Fanatec*-event-joystick",
@@ -117,21 +171,19 @@ class EvdevListener:
             "/dev/input/by-id/*FANATEC*-event*",
         ]
         for pat in patterns:
-            matches = glob.glob(pat)
-            if matches:
-                return matches[0]
+            for match in sorted(glob.glob(pat)):
+                if not _is_pedal_device(match):
+                    return match
 
         # Scan all /dev/input/event* nodes by querying hardware name
-        import fcntl
-        EVIOCGNAME = 0x82004506
-        for node in glob.glob("/dev/input/event*"):
+        for node in sorted(glob.glob("/dev/input/event*")):
             fd = None
             try:
                 fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
                 buf = bytearray(256)
-                fcntl.ioctl(fd, EVIOCGNAME, buf)
+                fcntl.ioctl(fd, _eviocgname(len(buf)), buf)
                 name = buf.split(b'\x00')[0].decode('utf-8', errors='ignore')
-                if "FANATEC" in name.upper():
+                if "FANATEC" in name.upper() and not _is_pedal_device(node, name=name, fd=fd):
                     return node
             except Exception:
                 pass
@@ -145,23 +197,27 @@ class EvdevListener:
 
     def start(self) -> bool:
         """Start the background evdev polling thread."""
+        if self._running or self._fd is not None or self._thread is not None:
+            self.stop()
+
         node = self.find_device_node()
         if not node:
             logger.warning("No Fanatec evdev node found.")
             return False
 
         try:
-            self._fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+            fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+            with self._fd_lock:
+                self._fd = fd
             self.device_node = node
 
             # Probe axis min/max values dynamically using EVIOCGABS
             self._axis_ranges = {}
-            import fcntl
             EVIOCGABS = lambda axis: 0x80184540 + axis
             for axis_code in [ABS_X, ABS_Z, ABS_RZ, ABS_THROTTLE]:
                 buf = bytearray(24)
                 try:
-                    fcntl.ioctl(self._fd, EVIOCGABS(axis_code), buf)
+                    fcntl.ioctl(fd, EVIOCGABS(axis_code), buf)
                     _, min_v, max_v, _, _, _ = struct.unpack("iiiiii", buf)
                     self._axis_ranges[axis_code] = (min_v, max_v)
                 except Exception:
@@ -174,6 +230,9 @@ class EvdevListener:
             return True
         except Exception as e:
             logger.error(f"Failed to open evdev node {node}: {e}")
+            self._running = False
+            self._close_fd()
+            self.device_node = None
             return False
 
     def is_running(self) -> bool:
@@ -187,38 +246,39 @@ class EvdevListener:
         if self._thread:
             self._thread.join(timeout=1.0)
             self._thread = None
-        if self._fd is not None:
-            try:
-                os.close(self._fd)
-            except Exception:
-                pass
-            self._fd = None
+        self._close_fd()
 
     def _worker(self):
         """Worker loop reading events."""
-        while self._running and self._fd is not None:
+        while self._running:
+            with self._fd_lock:
+                fd = self._fd
+            if fd is None:
+                break
             try:
-                r, _, _ = select.select([self._fd], [], [], 0.05)
+                r, _, _ = select.select([fd], [], [], 0.05)
                 if not r:
                     continue
 
-                raw = os.read(self._fd, EVENT_SIZE * 32)
-                for i in range(0, len(raw), EVENT_SIZE):
-                    chunk = raw[i:i + EVENT_SIZE]
-                    if len(chunk) == EVENT_SIZE:
-                        sec, usec, etype, code, value = struct.unpack(EVENT_FORMAT, chunk)
-                        self._process_event(etype, code, value)
+                raw = os.read(fd, EVENT_SIZE * 32)
+            except BlockingIOError:
+                continue
             except Exception as e:
                 if self._running:
                     logger.info(f"Evdev device disconnected: {e}")
                 self._running = False
-                if self._fd is not None:
-                    try:
-                        os.close(self._fd)
-                    except Exception:
-                        pass
-                    self._fd = None
+                self.device_node = None
+                self._close_fd()
                 break
+
+            for i in range(0, len(raw), EVENT_SIZE):
+                chunk = raw[i:i + EVENT_SIZE]
+                if len(chunk) == EVENT_SIZE:
+                    sec, usec, etype, code, value = struct.unpack(EVENT_FORMAT, chunk)
+                    try:
+                        self._process_event(etype, code, value)
+                    except Exception as cb_err:
+                        logger.error(f"Evdev callback error: {cb_err}")
 
     def _normalize_pedal(self, code: int, value: int) -> float:
         ranges = getattr(self, "_axis_ranges", {})
@@ -279,6 +339,8 @@ class EvdevListener:
                     self._hat_y = value
 
         elif etype == EV_KEY and self.on_button:
+            if value == 2:
+                return
             # Map Linux evdev joystick key codes to 1-based button numbers
             if 288 <= code <= 303:
                 btn_num = code - 288 + 1      # Buttons 1..16 (BTN_TRIGGER..BTN_TOP2)

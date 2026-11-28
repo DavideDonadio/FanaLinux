@@ -37,6 +37,7 @@ class ProfilesView(Adw.PreferencesPage):
 
         self._preset_dropdowns = []
         self._game_expanders = []
+        self._refreshing = False
         self._build_ui()
 
     def _build_ui(self):
@@ -146,6 +147,12 @@ class ProfilesView(Adw.PreferencesPage):
     # FanaLinux game id -> isiMotor Pulse installer key.
     PULSE_IDS = {"rfactor2": "rF2", "lmu": "LMU"}
 
+    PULSE_SUBTITLE_PREFIX = (
+        'Open-source plugin: '
+        '<a href="https://github.com/marcgardent/isiMotor-Pulse-Plugin">'
+        '<span underline="none">marcgardent/isiMotor-Pulse-Plugin</span></a>\n'
+    )
+
     FEEDLESS_NOTES = {
         "assetto_corsa_evo": "No telemetry on Linux — the game exposes shared memory only, for now.",
     }
@@ -168,7 +175,7 @@ class ProfilesView(Adw.PreferencesPage):
 
     @staticmethod
     def _expander_subtitle(gid: str, preset: str) -> str:
-        return f"Assigned Profile: {preset}"
+        return f"Assigned Profile: {GLib.markup_escape_text(preset)}"
 
     def _on_uninstall_pulse(self, _btn, gid: str, expander, row) -> None:
         """Remove the Pulse DLL from the game folder off the UI thread."""
@@ -216,7 +223,7 @@ class ProfilesView(Adw.PreferencesPage):
         elif not installed:
             detail = ("No Linux telemetry without it — install to unlock gear, RPM, "
                       "speed and rev LEDs on your wheel.")
-        row.set_subtitle(detail)
+        row.set_subtitle(self.PULSE_SUBTITLE_PREFIX + GLib.markup_escape_text(detail))
         pill = getattr(expander, "_pulse_pill", None)
         if pill is not None:
             pill.set_label("Installed isiMotor Pulse" if installed else "Missing plugin")
@@ -272,10 +279,7 @@ class ProfilesView(Adw.PreferencesPage):
             detail = message
         elif installed:
             detail = "Installed — gear, RPM, speed and rev LEDs live on your wheel."
-        row.set_subtitle(
-            'Open-source plugin: '
-            '<a href="https://github.com/marcgardent/isiMotor-Pulse-Plugin">'
-            '<span underline="none">marcgardent/isiMotor-Pulse-Plugin</span></a>\n' + detail)
+        row.set_subtitle(self.PULSE_SUBTITLE_PREFIX + GLib.markup_escape_text(detail))
         if ok:
             # Fresh plugin: telemetry is now useful, so auto-start it.
             self.detector.game_mappings.setdefault(gid, {})["auto_telemetry"] = True
@@ -411,16 +415,19 @@ class ProfilesView(Adw.PreferencesPage):
             self._select_dropdown_text(preset_dd, current_preset)
 
             def _on_preset_picked(dd, param, g_id=gid, exp=expander):
+                if self._refreshing:
+                    return
                 idx = dd.get_selected()
-                if idx >= 0:
+                if idx != Gtk.INVALID_LIST_POSITION:
                     chosen = dd.get_model().get_string(idx)
-                    self.detector.game_mappings.setdefault(g_id, {})["preset"] = chosen
-                    self.detector.save_config()
-                    exp.set_subtitle(self._expander_subtitle(g_id, chosen))
+                    if chosen is not None:
+                        self.detector.game_mappings.setdefault(g_id, {})["preset"] = chosen
+                        self.detector.save_config()
+                        exp.set_subtitle(self._expander_subtitle(g_id, chosen))
 
             preset_dd.connect("notify::selected", _on_preset_picked)
             preset_row.add_suffix(preset_dd)
-            self._preset_dropdowns.append(preset_dd)
+            self._preset_dropdowns.append((preset_dd, gid, game.get("default_preset", "Default"), expander))
 
             # Apply Immediately Button
             apply_btn = Gtk.Button(label="Apply Preset Now")
@@ -428,18 +435,19 @@ class ProfilesView(Adw.PreferencesPage):
 
             def _on_apply_preset(btn, g_id=gid, dd=preset_dd):
                 idx = dd.get_selected()
-                if idx >= 0:
+                if idx != Gtk.INVALID_LIST_POSITION:
                     chosen = dd.get_model().get_string(idx)
-                    profile = load_preset(chosen)
-                    if profile and self.device and self.device.connected:
-                        self.device.apply_tuning_profile(profile)
-                        if self.on_toast_requested:
-                            self.on_toast_requested(f"Applied preset '{chosen}' to wheelbase!")
-                        if self.on_preset_applied:
-                            self.on_preset_applied(chosen)
-                    elif not self.device or not self.device.connected:
-                        if self.on_toast_requested:
-                            self.on_toast_requested("Device not connected!")
+                    if chosen is not None:
+                        profile = load_preset(chosen)
+                        if profile and self.device and self.device.connected:
+                            self.device.apply_tuning_profile(profile)
+                            if self.on_toast_requested:
+                                self.on_toast_requested(f"Applied preset '{chosen}' to wheelbase!")
+                            if self.on_preset_applied:
+                                self.on_preset_applied(chosen)
+                        elif not self.device or not self.device.connected:
+                            if self.on_toast_requested:
+                                self.on_toast_requested("Device not connected!")
 
             apply_btn.connect("clicked", _on_apply_preset)
             preset_row.add_suffix(apply_btn)
@@ -485,10 +493,7 @@ class ProfilesView(Adw.PreferencesPage):
             if not expander._pulse_installed:
                 detail = ("No Linux telemetry without it — install to unlock gear, RPM, "
                           "speed and rev LEDs on your wheel.")
-            plug_row.set_subtitle(
-                'Open-source plugin: '
-                '<a href="https://github.com/marcgardent/isiMotor-Pulse-Plugin">'
-                '<span underline="none">marcgardent/isiMotor-Pulse-Plugin</span></a>\n' + detail)
+            plug_row.set_subtitle(self.PULSE_SUBTITLE_PREFIX + GLib.markup_escape_text(detail))
             plug_row.set_subtitle_lines(3)
             plug_row.set_activatable(False)
             install_btn = Gtk.Button(
@@ -539,32 +544,36 @@ class ProfilesView(Adw.PreferencesPage):
     def refresh_preset_lists(self):
         """Update all dropdowns when presets are added or modified."""
         presets = list_presets()
-        for dd in self._preset_dropdowns:
-            curr_idx = dd.get_selected()
-            curr_text = dd.get_model().get_string(curr_idx) if curr_idx >= 0 else ""
-            new_model = Gtk.StringList.new(presets)
-            dd.set_model(new_model)
-            self._select_dropdown_text(dd, curr_text)
+        self._refreshing = True
+        try:
+            for dd, gid, default_preset, exp in self._preset_dropdowns:
+                mapping = self.detector.game_mappings.get(gid, {})
+                target = mapping.get("preset") or default_preset
+                dd.set_model(Gtk.StringList.new(presets))
+                self._select_dropdown_text(dd, target)
+                exp.set_subtitle(self._expander_subtitle(gid, target))
 
-        # Also fallback dropdown
-        curr_fb_idx = self.fallback_dropdown.get_selected()
-        curr_fb_text = self.fallback_dropdown.get_model().get_string(curr_fb_idx) if curr_fb_idx >= 0 else "Default"
-        self.fallback_dropdown.set_model(Gtk.StringList.new(presets))
-        self._select_dropdown_text(self.fallback_dropdown, curr_fb_text)
+            # Also fallback dropdown
+            self.fallback_dropdown.set_model(Gtk.StringList.new(presets))
+            self._select_dropdown_text(self.fallback_dropdown, self.detector.fallback_preset)
+        finally:
+            self._refreshing = False
 
     def update_status(self, game_info: dict[str, Any] | None):
         """Update the status row when a game is detected or exits."""
         if game_info:
-            self.status_row.set_title(f"Active Simulator: {game_info['name']}")
+            self.status_row.set_title(f"Active Simulator: {GLib.markup_escape_text(game_info['name'])}")
             mapping = self.detector.game_mappings.get(game_info["id"], {})
             preset_name = mapping.get("preset") or game_info.get("default_preset", "Default")
-            self.status_row.set_subtitle(f"Running (Profile: '{preset_name}')")
+            self.status_row.set_subtitle(f"Running (Profile: '{GLib.markup_escape_text(preset_name)}')")
             self.status_badge.set_text("Running")
             self.status_badge.remove_css_class("status-pill-idle")
             self.status_badge.add_css_class("status-pill-running")
         else:
             self.status_row.set_title("Active Simulator: None")
-            self.status_row.set_subtitle(f"No game running — Baseline '{self.detector.fallback_preset}' active")
+            self.status_row.set_subtitle(
+                f"No game running — Baseline '{GLib.markup_escape_text(self.detector.fallback_preset)}' active"
+            )
             self.status_badge.set_text("Idle")
             self.status_badge.remove_css_class("status-pill-running")
             self.status_badge.add_css_class("status-pill-idle")
@@ -577,8 +586,11 @@ class ProfilesView(Adw.PreferencesPage):
             self.on_toast_requested(f"Auto-Profile switching {status}")
 
     def _on_fallback_changed(self, dropdown, param):
+        if self._refreshing:
+            return
         idx = dropdown.get_selected()
-        if idx >= 0:
+        if idx != Gtk.INVALID_LIST_POSITION:
             name = dropdown.get_model().get_string(idx)
-            self.detector.fallback_preset = name
-            self.detector.save_config()
+            if name is not None:
+                self.detector.fallback_preset = name
+                self.detector.save_config()

@@ -1,0 +1,496 @@
+"""Focused regression tests for the telemetry & dynamic FFB audit fixes."""
+
+import io
+import math
+import os
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from fanalinux.core.dynamic_ffb_engine import DynamicFFBEngine
+from fanalinux.core.haptics import HapticEngine
+from fanalinux.core.telemetry.ac import AssettoCorsaTelemetry, parse_ac_packet
+from fanalinux.core.telemetry.acc_broadcast import ACCBroadcastTelemetry
+from fanalinux.core.telemetry.ams2 import AMS2Telemetry
+from fanalinux.core.telemetry.base import PACKET_IGNORED, UdpTelemetryClient
+from fanalinux.core.telemetry.f1 import F1Telemetry
+from fanalinux.core.telemetry.forza import ForzaTelemetry
+from fanalinux.core.telemetry.manager import TelemetryManager
+from fanalinux.core.telemetry import pulse as pulse_mod
+from fanalinux.core.telemetry.pulse import PulseTelemetry, Redirected
+from fanalinux.core.telemetry import scs as scs_mod
+from fanalinux.core.telemetry.scs import SCSTelemetry
+from fanalinux.core.vibration import VibrationSettings
+
+
+def _make_scs_buf(sim_time=100, rpm_max=2500.0, speed_ms=20.0, rpm=1500.0, steer=0.1):
+    buf = bytearray(1024)
+    struct.pack_into("<?", buf, 4, False)
+    struct.pack_into("<Q", buf, 8, sim_time)
+    struct.pack_into("<i", buf, 504, 5)
+    struct.pack_into("<f", buf, 740, rpm_max)
+    struct.pack_into("<5f", buf, 948, speed_ms, rpm, steer, 0.5, 0.0)
+    return buf
+
+
+class TestSCSAuditFixes(unittest.TestCase):
+    def test_frozen_shm_does_not_reopen_or_leak_fd_and_recovers(self):
+        frames = []
+        client = SCSTelemetry(on_telemetry=lambda *a, **k: frames.append(a), poll_rate_hz=100.0)
+        buf = _make_scs_buf(sim_time=1000)
+        open_calls = 0
+
+        def fake_open():
+            nonlocal open_calls
+            open_calls += 1
+            client._mmap_obj = buf
+            client.is_connected = True
+            return True
+
+        client._try_open_shm = fake_open
+        client._running = True
+        client._last_sim_time = 1000
+        client._last_time_change = time.time() - 10.0  # already frozen
+
+        t = threading.Thread(target=client._worker, daemon=True)
+        t.start()
+        try:
+            time.sleep(0.08)
+            self.assertEqual(open_calls, 1, "Frozen shm must not reopen at 40 Hz")
+            self.assertFalse(client.is_connected)
+            # Resume ticking sim_time in-place -> immediate recovery without reopening
+            struct.pack_into("<Q", buf, 8, 1001)
+            time.sleep(0.05)
+            self.assertTrue(client.is_connected)
+            self.assertEqual(open_calls, 1)
+            self.assertTrue(frames)
+        finally:
+            client._running = False
+            client._stop_event.set()
+            t.join(timeout=2.0)
+
+    def test_try_open_shm_closes_fd_on_mmap_failure(self):
+        client = SCSTelemetry()
+        closed_fds = []
+        with patch.object(scs_mod, "SHM_PATHS", ["/fake/shm"]), \
+             patch("os.path.exists", return_value=True), \
+             patch("os.open", return_value=42), \
+             patch("os.path.getsize", return_value=2048), \
+             patch("mmap.mmap", side_effect=OSError("mmap failed")), \
+             patch("os.close", side_effect=lambda fd: closed_fds.append(fd)):
+            self.assertFalse(client._try_open_shm())
+        self.assertEqual(closed_fds, [42])
+
+    def test_non_finite_floats_guarded(self):
+        frames = []
+        client = SCSTelemetry(on_telemetry=lambda *a, **k: frames.append((a, k)))
+        buf = _make_scs_buf(
+            sim_time=1,
+            rpm_max=float("nan"),
+            speed_ms=float("inf"),
+            rpm=float("nan"),
+            steer=float("-inf"),
+        )
+        client.process_frame(buf)
+        self.assertEqual(len(frames), 1)
+        args, kwargs = frames[0]
+        self.assertEqual(args[0], 0)
+        self.assertEqual(args[2], 0.0)
+        self.assertEqual(kwargs["steer_angle"], 0.0)
+        self.assertEqual(client.max_rpm, 2500)
+
+
+class TestACAuditFixes(unittest.TestCase):
+    def test_ac_rtcarinfo_offsets(self):
+        pkt = bytearray(328)
+        pkt[0] = ord("a")
+        struct.pack_into("<f", pkt, 8, 120.5)
+        pkt[21] = 1
+        pkt[22] = 1
+        struct.pack_into("<f", pkt, 68, 8100.0)
+        struct.pack_into("<f", pkt, 72, -0.45)
+        struct.pack_into("<i", pkt, 76, 5)  # 4th gear
+        struct.pack_into("<4f", pkt, 84, 100.0, 101.0, 102.0, 103.0)
+        struct.pack_into("<4f", pkt, 132, 0.05, 0.06, 0.35, 0.38)
+        struct.pack_into("<4f", pkt, 292, 0.11, 0.12, 0.13, 0.14)
+
+        parsed = parse_ac_packet(bytes(pkt))
+        self.assertIsNotNone(parsed)
+        self.assertAlmostEqual(parsed["steer_angle"], -0.45, places=4)
+        self.assertEqual(parsed["wheel_speed"], (100.0, 101.0, 102.0, 103.0))
+        for actual, expected in zip(parsed["wheel_slip"], (0.05, 0.06, 0.35, 0.38)):
+            self.assertAlmostEqual(actual, expected, places=4)
+        for actual, expected in zip(parsed["suspension"], (0.11, 0.12, 0.13, 0.14)):
+            self.assertAlmostEqual(actual, expected, places=4)
+
+    def test_ac_stop_closes_socket_after_worker_exits(self):
+        events = []
+
+        class FakeSock:
+            def sendto(self, payload, addr):
+                events.append("dismiss")
+
+            def close(self):
+                events.append("close")
+
+        client = AssettoCorsaTelemetry()
+        client._sock = FakeSock()
+        with patch.object(
+            AssettoCorsaTelemetry.__mro__[1],
+            "stop",
+            side_effect=lambda: events.append("super_stop"),
+        ):
+            client.stop()
+
+        self.assertEqual(events, ["dismiss", "super_stop", "close"])
+        self.assertIsNone(client._sock)
+
+
+class TestForzaAuditFixes(unittest.TestCase):
+    def _build_base(self, size):
+        pkt = bytearray(size)
+        struct.pack_into("<iI3f", pkt, 0, 1, 1000, 8000.0, 900.0, 6400.0)
+        struct.pack_into("<4f", pkt, 68, 0.05, 0.05, 0.06, 0.06)
+        struct.pack_into("<4f", pkt, 84, 0.0, 0.0, 0.5, 0.5)  # rear wheelspin
+        struct.pack_into("<4f", pkt, 100, 120.0, 120.0, 180.0, 180.0)
+        return pkt
+
+    def test_fm7_311_and_fm2023_331_unshifted_offsets(self):
+        for size in (311, 331):
+            seen = []
+            client = ForzaTelemetry(on_telemetry=lambda *a, **k: seen.append((a, k)))
+            pkt = self._build_base(size)
+            struct.pack_into("<f", pkt, 244, 50.0)  # 180 km/h
+            struct.pack_into("<BB", pkt, 303, 255, 0)  # full throttle, no brake
+            struct.pack_into("<Bb", pkt, 307, 4, -64)  # 4th gear, steer -64
+            self.assertTrue(client.process_packet(bytes(pkt)))
+            args, kwargs = seen[0]
+            self.assertEqual(args[0], 6400)
+            self.assertEqual(args[1], 4)
+            self.assertAlmostEqual(args[2], 180.0, places=2)
+            self.assertFalse(args[3])  # abs
+            self.assertTrue(args[4])   # tc (throttle + rear spin)
+            self.assertAlmostEqual(kwargs["steer_angle"], -64 / 127.0, places=3)
+
+    def test_fh4_fh5_324_shifted_offsets(self):
+        seen = []
+        client = ForzaTelemetry(on_telemetry=lambda *a, **k: seen.append((a, k)))
+        pkt = self._build_base(324)
+        struct.pack_into("<f", pkt, 256, 40.0)  # 144 km/h
+        struct.pack_into("<BB", pkt, 315, 220, 0)  # throttle, no brake
+        struct.pack_into("<Bb", pkt, 319, 6, 63)   # 6th gear, steer +63
+        self.assertTrue(client.process_packet(bytes(pkt)))
+        args, kwargs = seen[0]
+        self.assertEqual(args[1], 6)
+        self.assertAlmostEqual(args[2], 144.0, places=2)
+        self.assertTrue(args[4])
+        self.assertAlmostEqual(kwargs["steer_angle"], 63 / 127.0, places=3)
+
+    def test_forza_gear_mapping(self):
+        cases = [(0, -1), (11, 0), (1, 1), (5, 5), (10, 10)]
+        for raw_gear, expected in cases:
+            seen = []
+            client = ForzaTelemetry(on_telemetry=lambda *a, **k: seen.append(a[1]))
+            pkt = self._build_base(331)
+            struct.pack_into("<f", pkt, 244, 10.0)
+            struct.pack_into("<Bb", pkt, 307, raw_gear, 0)
+            client.process_packet(bytes(pkt))
+            self.assertEqual(seen, [expected], f"raw_gear={raw_gear}")
+
+
+class TestACCBroadcastAuditFixes(unittest.TestCase):
+    def _realtime(self, focused):
+        return (
+            struct.pack("<BHHBBff", 2, 1, 1, 0, 0, 1.0, 2.0)
+            + struct.pack("<i", focused)
+        )
+
+    def _car(self, car, gear_raw=5, kmh=180):
+        return (
+            struct.pack("<BHHB", 3, car, 0, gear_raw)
+            + struct.pack("<fff", 0.0, 0.0, 0.0)
+            + struct.pack("<BHHHHfHI", 1, kmh, 3, 1, 1, 0.5, 12, 0)
+        )
+
+    def test_focused_car_overrides_earlier_latched_car(self):
+        frames = []
+        client = ACCBroadcastTelemetry(on_telemetry=lambda *a, **k: frames.append((a[1], a[2])))
+        # Car 5 arrives before realtime_update -> latches car 5
+        client._handle_message(self._car(car=5, gear_raw=4, kmh=100))
+        self.assertEqual(client._latched_car, 5)
+        self.assertEqual(len(frames), 1)
+
+        # Now realtime_update tells us focused car is 2
+        client._handle_message(self._realtime(focused=2))
+        # Car 5 must be ignored, and car 2 MUST be dispatched (not blackholed)
+        client._handle_message(self._car(car=5, gear_raw=4, kmh=100))
+        client._handle_message(self._car(car=2, gear_raw=6, kmh=220))
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[-1], (4, 220.0))
+        self.assertEqual(client._latched_car, 2)
+
+    def test_stream_timeout_resets_connection_state_for_reregister(self):
+        client = ACCBroadcastTelemetry()
+        client._connection_id = 7
+        client._focused_car = 2
+        client._latched_car = 2
+        client.is_connected = True
+        client._last_rx = time.monotonic() - 10.0
+        client._last_register_at = time.monotonic() - 10.0
+
+        registered = []
+        client._register = lambda: registered.append(True)
+
+        fake_sock = MagicMock()
+        client._running = True
+        loop_count = 0
+
+        def fake_select(r, w, x, timeout):
+            nonlocal loop_count
+            loop_count += 1
+            if loop_count >= 2:
+                client._running = False
+            return ([], [], [])
+
+        with patch("socket.socket", return_value=fake_sock), \
+             patch("select.select", side_effect=fake_select):
+            client._worker()
+
+        self.assertFalse(client.is_connected)
+        self.assertIsNone(client._connection_id)
+        self.assertIsNone(client._focused_car)
+        self.assertIsNone(client._latched_car)
+        # Initial register + re-register after timeout reset
+        self.assertGreaterEqual(len(registered), 2)
+
+
+class TestUdpNonTelemetryAndF1Fixes(unittest.TestCase):
+    def _f1_header(self, packet_id, fmt=2023):
+        return struct.pack(
+            "<HBBBBBQfIIBB",
+            fmt, 23, 1, 0, 1, packet_id, 123, 1.0, 1, 1, 0, 255
+        ).ljust(29, b"\x00")
+
+    def test_f1_status_updates_max_rpm_without_fake_abs_tc_and_returns_ignored(self):
+        frames = []
+        client = F1Telemetry(on_telemetry=lambda *a, **k: frames.append(a))
+
+        status = bytearray(55)
+        status[0] = 2  # TC assist Full
+        status[1] = 1  # ABS assist On
+        struct.pack_into("<H", status, 17, 14200)
+        status_pkt = self._f1_header(7) + bytes(status) * 22
+        res = client.process_packet(status_pkt)
+        self.assertIs(res, PACKET_IGNORED)
+        self.assertFalse(bool(res))
+        self.assertEqual(client.max_rpm, 14200)
+
+        # Other valid packet IDs (e.g. Packet 0 Motion) return PACKET_IGNORED
+        self.assertIs(client.process_packet(self._f1_header(0) + bytes(100)), PACKET_IGNORED)
+        # Junk returns False
+        self.assertIs(client.process_packet(b"\x00" * 30), False)
+
+        # Telemetry packet dispatches abs=False, tc=False
+        telem = bytearray(60)
+        struct.pack_into("<H", telem, 0, 280)
+        struct.pack_into("<b", telem, 15, 7)
+        struct.pack_into("<H", telem, 16, 12000)
+        self.assertIs(client.process_packet(self._f1_header(6) + bytes(telem) * 22), True)
+        self.assertEqual(len(frames), 1)
+        self.assertFalse(frames[0][3])
+        self.assertFalse(frames[0][4])
+
+    def test_ams2_non_physics_returns_ignored_and_is_falsy(self):
+        client = AMS2Telemetry()
+        non_phys = bytearray(600)
+        non_phys[10] = 3  # valid non-physics packet type
+        res = client.process_packet(bytes(non_phys))
+        self.assertIs(res, PACKET_IGNORED)
+        self.assertFalse(bool(res))
+        self.assertIs(client.process_packet(bytes(20)), False)
+
+    def test_udp_worker_does_not_flap_on_ignored_packets_but_disconnects_on_junk(self):
+        class DummyUdp(UdpTelemetryClient):
+            UDP_IP = "127.0.0.1"
+            MIN_PACKET_SIZE = 2
+
+            def process_packet(self, data: bytes):
+                if data == b"OK":
+                    return True
+                if data == b"IG":
+                    return PACKET_IGNORED
+                return False
+
+        free = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+        free.close()
+
+        client = DummyUdp()
+        client.UDP_PORT = port
+        client.start()
+        sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            # Wait for bind & connect with one valid frame
+            deadline = time.time() + 3.0
+            while not client.is_connected and time.time() < deadline:
+                sender.sendto(b"OK", ("127.0.0.1", port))
+                time.sleep(0.05)
+            self.assertTrue(client.is_connected)
+
+            # Burst of 20 PACKET_IGNORED datagrams must NOT disconnect
+            for _ in range(20):
+                sender.sendto(b"IG", ("127.0.0.1", port))
+            time.sleep(0.15)
+            self.assertTrue(client.is_connected)
+
+            # Burst of 10 junk datagrams MUST disconnect (timeout_count > 6)
+            for _ in range(10):
+                sender.sendto(b"XX", ("127.0.0.1", port))
+            deadline = time.time() + 2.0
+            while client.is_connected and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(client.is_connected)
+        finally:
+            sender.close()
+            client.stop()
+
+
+class TestManagerAndHapticsFixes(unittest.TestCase):
+    def test_low_rev_truck_not_clamped_to_3000_rpm(self):
+        dev = MagicMock()
+        dev.connected = True
+        dev.active_sen = 900
+        mgr = TelemetryManager(dev)
+        mgr.enabled = True
+        mgr.active_telemetry_type = "scs_shm"
+        scs = SCSTelemetry()
+        scs.max_rpm = 2200
+        mgr.active_client = scs
+
+        # 2000 / 2200 = 90.9% -> should light most RevLEDs (whereas 2000/3000 = 66% would barely light 2)
+        mgr._handle_telemetry(rpm=2000, gear=8, speed_kmh=80.0, abs_active=False, tc_active=False)
+        revleds = dev.set_revleds.call_args[0][0]
+        lit = sum(1 for c in revleds if c != (0, 0, 0))
+        self.assertGreaterEqual(lit, 7)
+
+        # HapticEngine must also honor 2200 max_rpm without clamping to 3000
+        settings = VibrationSettings(rev_enabled=True, rev_threshold=90, rev_strength=8)
+        haptics = HapticEngine(dev, settings=settings)
+        haptics._running = True
+        haptics.update_telemetry(rpm=2050, max_rpm=2200, abs_active=False, tc_active=False, speed_kmh=80.0)
+        self.assertTrue(haptics._pulse_active)
+
+    def test_manager_guards_non_finite_speed_in_speed_display_mode(self):
+        dev = MagicMock()
+        dev.connected = True
+        dev.active_sen = 900
+        mgr = TelemetryManager(dev)
+        mgr.enabled = True
+        mgr.display_mode = "speed"
+        mgr._handle_telemetry(rpm=3000, gear=2, speed_kmh=float("nan"), abs_active=False, tc_active=False)
+        dev.set_display_text.assert_called_with("000")
+        mgr._handle_telemetry(rpm=3000, gear=2, speed_kmh=float("inf"), abs_active=False, tc_active=False)
+
+
+class TestDynamicFFBAuditFixes(unittest.TestCase):
+    def _engine(self):
+        dev = MagicMock()
+        dev.connected = True
+        dev.output_inhibited = False
+        settings = MagicMock(
+            reverse_damper_enabled=False,
+            speed_sensitive_enabled=True,
+            speed_threshold_min=50,
+            speed_threshold_max=100,
+            damper_effect_strength=100,
+            damper_effect_range=90,  # half_range = 45 deg
+        )
+        return DynamicFFBEngine(dev, settings=settings), dev
+
+    def test_no_2x_jump_at_half_range_boundary(self):
+        eng, dev = self._engine()
+        # active_sen = 900 -> max_deg = 450. steer_angle = 45/450 = 0.10 -> actual_deg = 45.0 == half_range
+        eng.update_telemetry(150.0, 3, 45.0 / 450.0, active_sen=900)
+        at_boundary = dev.send_damper_friction.call_args[0][0]
+        self.assertEqual(at_boundary, 50)
+
+        # Just past half_range (45.3 deg): must taper DOWN from 50, never jump to ~99
+        eng.update_telemetry(150.0, 3, 45.3 / 450.0, active_sen=900)
+        past_boundary = dev.send_damper_friction.call_args[0][0]
+        self.assertLessEqual(past_boundary, at_boundary)
+        self.assertGreaterEqual(past_boundary, 48)
+
+        # At 45 + 30 = 75 deg: tapers cleanly to 0
+        eng.update_telemetry(150.0, 3, 75.0 / 450.0, active_sen=900)
+        self.assertEqual(dev.send_damper_friction.call_args[0][0], 0)
+
+    def test_failed_send_does_not_cache_damping(self):
+        eng, dev = self._engine()
+        dev.send_damper_friction.side_effect = OSError("USB transient error")
+        eng.update_telemetry(150.0, 3, 0.0, active_sen=900)
+        self.assertEqual(eng._last_applied_damping, -1)
+
+        # Next frame succeeds and caches 100
+        dev.send_damper_friction.side_effect = None
+        eng.update_telemetry(150.0, 3, 0.0, active_sen=900)
+        self.assertEqual(eng._last_applied_damping, 100)
+        self.assertEqual(dev.send_damper_friction.call_count, 2)
+
+
+class TestPulseAtomicInstallFix(unittest.TestCase):
+    def test_atomic_extract_and_zip_cleanup_on_success_and_failure(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("sub/isiMotor_Pulse.dll", b"FAKE_DLL_BYTES")
+        good_zip = buf.getvalue()
+
+        bad_buf = io.BytesIO()
+        with zipfile.ZipFile(bad_buf, "w") as zf:
+            zf.writestr("readme.txt", b"no dll here")
+        bad_zip = bad_buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = Path(tmpdir) / "isiMotor_Pulse.dll"
+
+            class FakeResp(io.BytesIO):
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+            # Failure case: no DLL in archive -> tmp_zip cleaned up, cache not created
+            with patch.object(pulse_mod, "PULSE_DLL_CACHE", cache_path), \
+                 patch("urllib.request.build_opener") as mock_opener, \
+                 patch("urllib.request.urlopen", return_value=FakeResp(bad_zip)):
+                mock_opener.return_value.open.side_effect = Redirected("https://example.com/tag/v1.0")
+                with self.assertRaises(RuntimeError):
+                    PulseTelemetry.ensure_plugin_dll()
+                self.assertFalse(cache_path.exists())
+                self.assertFalse(cache_path.with_suffix(".zip").exists())
+
+            # Success case: atomic replace creates cache, tmp_zip and temp files removed
+            with patch.object(pulse_mod, "PULSE_DLL_CACHE", cache_path), \
+                 patch("urllib.request.build_opener") as mock_opener, \
+                 patch("urllib.request.urlopen", return_value=FakeResp(good_zip)):
+                mock_opener.return_value.open.side_effect = Redirected("https://example.com/tag/v1.0")
+                res = PulseTelemetry.ensure_plugin_dll()
+                self.assertEqual(res, cache_path)
+                self.assertEqual(cache_path.read_bytes(), b"FAKE_DLL_BYTES")
+                self.assertFalse(cache_path.with_suffix(".zip").exists())
+                self.assertEqual(list(Path(tmpdir).iterdir()), [cache_path])
+
+
+if __name__ == "__main__":
+    unittest.main()

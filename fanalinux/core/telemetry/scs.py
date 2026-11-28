@@ -10,6 +10,7 @@ are not exported by the SCS truck physics interface.
 """
 
 import logging
+import math
 import mmap
 import os
 import struct
@@ -70,6 +71,7 @@ class SCSTelemetry(BaseTelemetryClient):
     def _try_open_shm(self) -> bool:
         for path in SHM_PATHS:
             if os.path.exists(path):
+                fd = None
                 try:
                     fd = os.open(path, os.O_RDONLY)
                     size = os.path.getsize(path)
@@ -82,13 +84,19 @@ class SCSTelemetry(BaseTelemetryClient):
                         return True
                     else:
                         os.close(fd)
+                        fd = None
                 except Exception as e:
+                    if fd is not None:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
                     logger.debug(f"Failed to open shared memory at {path}: {e}")
         return False
 
     def _worker(self):
         while self._running:
-            if not self.is_connected or not self._mmap_obj:
+            if self._mmap_obj is None:
                 if not self._try_open_shm():
                     self._stop_event.wait(1.0)
                     continue
@@ -137,11 +145,12 @@ class SCSTelemetry(BaseTelemetryClient):
         rpm_max = struct.unpack_from("<f", mm, 740)[0]
         speed_ms, rpm, steer, throttle, brake = struct.unpack_from("<5f", mm, 948)
 
-        if rpm_max > 500.0:
+        if math.isfinite(rpm_max) and rpm_max > 500.0:
             self.max_rpm = int(rpm_max)
 
-        speed_kmh = max(0.0, float(speed_ms * 3.6))
-        rpm_int = max(0, int(rpm))
+        speed_kmh = max(0.0, float(speed_ms * 3.6)) if math.isfinite(speed_ms) else 0.0
+        rpm_int = max(0, int(rpm)) if math.isfinite(rpm) else 0
+        steer_val = float(steer) if math.isfinite(steer) else 0.0
 
         # Resilient freshness watchdog: only the ticking simulation clock proves
         # the buffer is live. Static values (idling rpm, speed) must never count
@@ -167,5 +176,5 @@ class SCSTelemetry(BaseTelemetryClient):
             speed_kmh=speed_kmh,
             abs_active=False,
             tc_active=False,
-            steer_angle=float(steer)
+            steer_angle=steer_val
         )

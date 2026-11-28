@@ -17,7 +17,10 @@ python3Packages.buildPythonApplication {
 
   src = lib.cleanSource ../.;
   build-system = [ python3Packages.setuptools ];
-  dependencies = with python3Packages; [ hidapi evdev pygobject3 pycairo ];
+  dependencies = with python3Packages; [ hidapi evdev pygobject3 pycairo pyzmq flatbuffers ];
+  # Optional rF2/LMU Pulse telemetry client packages are not in nixpkgs and
+  # are imported lazily at runtime (fanalinux/core/telemetry/pulse.py).
+  pythonRemoveDeps = [ "isimotor-pulse-types" "isimotor-pulse-client" ];
   nativeBuildInputs = [ gobject-introspection wrapGAppsHook4 copyDesktopItems ];
   buildInputs = [ gtk4 libadwaita ];
   nativeCheckInputs = [ xvfb-run ];
@@ -39,7 +42,7 @@ python3Packages.buildPythonApplication {
   '';
 
   postInstall = ''
-    install -Dm444 udev/99-fanatec-fanalinux.rules $out/lib/udev/rules.d/99-fanatec-fanalinux.rules
+    install -Dm444 udev/70-fanatec-fanalinux.rules $out/lib/udev/rules.d/70-fanatec-fanalinux.rules
     install -Dm444 udev/70-fanalinux-pedals.rules $out/lib/udev/rules.d/70-fanalinux-pedals.rules
     install -Dm444 fanalinux/resources/icons/io.github.davidedonadio.fanalinux.svg \
       $out/share/icons/hicolor/scalable/apps/io.github.davidedonadio.fanalinux.svg

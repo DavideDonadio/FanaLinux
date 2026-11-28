@@ -83,7 +83,11 @@ class MainWindow(Adw.ApplicationWindow):
         main_box.append(header)
 
         # Create Views (All are Adw.PreferencesPage with built-in scrolling & clamping)
-        self.overview_view = OverviewView(self.device, on_rim_changed=self._on_rim_changed)
+        self.overview_view = OverviewView(
+            self.device,
+            on_rim_changed=self._on_rim_changed,
+            on_toast_requested=self.show_toast,
+        )
         self.pedals_view = PedalsView(on_toast_requested=self.show_toast)
         self.tuning_view = TuningView(
             self.device,
@@ -149,7 +153,7 @@ class MainWindow(Adw.ApplicationWindow):
         # stash the latest values and flush them to GTK at ~30Hz. Button
         # presses are discrete and stay immediate.
         self._pending_inputs = {}
-        GLib.timeout_add(33, self._flush_pending_inputs)
+        self._flush_timer_id = GLib.timeout_add(33, self._flush_pending_inputs)
 
         def _on_steering_event(norm_val: float, raw_val: int):
             self._pending_inputs["steer"] = (norm_val, raw_val)
@@ -173,7 +177,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.overview_view.set_connection_status(self._hardware_online)
         self.overview_view.set_pedals(detect_usb_pedals())
         self.overview_view.set_rim_detection(getattr(self.device, "rim", None))
-        GLib.timeout_add_seconds(1, self._check_hardware_connection)
+        self._hw_check_timer_id = GLib.timeout_add_seconds(1, self._check_hardware_connection)
 
         # Ensure all preference pages utilize the full window width (1040px)
         GLib.idle_add(self._widen_all_clamps)
@@ -368,6 +372,11 @@ class MainWindow(Adw.ApplicationWindow):
             self.tuning_view.set_active_profile(profile)
 
     def _on_close(self, *args):
+        for attr in ("_flush_timer_id", "_hw_check_timer_id"):
+            tid = getattr(self, attr, None)
+            if tid is not None:
+                GLib.source_remove(tid)
+                setattr(self, attr, None)
         self.pedals_view.stop()
         if self.detector:
             self.detector.stop()

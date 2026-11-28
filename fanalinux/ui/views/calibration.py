@@ -29,7 +29,7 @@ class CalibrationView(Adw.PreferencesPage):
         # Run generation: a restarted test bumps this so the stale worker
         # goes inert instead of fighting the new run.
         self._self_test_gen = 0
-
+        self._settle_timer_id = None
 
         self._build_ui()
 
@@ -157,7 +157,7 @@ class CalibrationView(Adw.PreferencesPage):
         if not self.device or not self.device.connected:
             if self.on_toast_requested:
                 self.on_toast_requested("Device not connected!")
-            return
+            return True
         if state:
             strength = int(self.spring_adj.get_value())
             self.device.output_inhibited = False  # explicit re-arm after cutoff
@@ -175,7 +175,7 @@ class CalibrationView(Adw.PreferencesPage):
         if not self.device or not self.device.connected:
             if self.on_toast_requested:
                 self.on_toast_requested("Device not connected!")
-            return
+            return True
         if state:
             fric = int(self.friction_adj.get_value())
             self.device.output_inhibited = False  # explicit re-arm after cutoff
@@ -468,11 +468,15 @@ class CalibrationView(Adw.PreferencesPage):
             # First fresh frame after the base re-index: stamp the app zero
             # from this reading, not from the pre-calibration one.
             self._settle_pending = False
+            if self._settle_timer_id is not None:
+                GLib.source_remove(self._settle_timer_id)
+                self._settle_timer_id = None
             if self.evdev_listener:
                 self.evdev_listener.set_center_raw(raw_val)
             GLib.idle_add(self.wheel_dial.set_angle, 0.0)
             if self.on_toast_requested:
                 self.on_toast_requested("Wheel center set: base and dial agree!")
+            return
         active_sen = getattr(self.device, "active_sen", 900)
         max_deg = (active_sen / 2.0) if active_sen > 0 else 450.0
         deg = norm_val * max_deg
@@ -520,7 +524,9 @@ class CalibrationView(Adw.PreferencesPage):
             threading.Thread(target=_feedback, daemon=True).start()
             self.device.calibrate_center()
             self._settle_pending = True
-            GLib.timeout_add_seconds(4, self._settle_timeout)
+            if self._settle_timer_id is not None:
+                GLib.source_remove(self._settle_timer_id)
+            self._settle_timer_id = GLib.timeout_add_seconds(4, self._settle_timeout)
             if self.on_toast_requested:
                 self.on_toast_requested("Base re-indexed — nudge the wheel slightly to settle the dial!")
         else:
@@ -528,6 +534,7 @@ class CalibrationView(Adw.PreferencesPage):
                 self.on_toast_requested("Device not connected!")
 
     def _settle_timeout(self):
+        self._settle_timer_id = None
         # No fresh frame arrived (wheel perfectly still): don't stamp stale
         # data — ask for a nudge instead of re-creating the split.
         if self._settle_pending:

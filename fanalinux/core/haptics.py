@@ -105,7 +105,7 @@ class HapticEngine:
             return
 
         now = time.time()
-        effective_max = max(3000, max_rpm)
+        effective_max = max(500, max_rpm) if max_rpm > 0 else 3000
         rpm_ratio = max(0.0, min(1.0, rpm / effective_max))
 
         # 1. ABS Event

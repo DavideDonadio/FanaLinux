@@ -141,13 +141,16 @@ class ACCBroadcastTelemetry(BaseTelemetryClient):
             gear = int(gear_raw) - 2  # 0=R(-1), 1=N(0), 2+=forward
             if gear < -1 or gear > 8:
                 return
-            # Drive the focused car; latch the first one seen until told.
-            if self._focused_car is not None and car_index != self._focused_car:
-                return
-            if self._latched_car is None:
-                self._latched_car = car_index
-            if car_index != self._latched_car:
-                return
+            # Drive the focused car when known; otherwise latch the first car seen.
+            if self._focused_car is not None:
+                if car_index != self._focused_car:
+                    return
+                self._latched_car = self._focused_car
+            else:
+                if self._latched_car is None:
+                    self._latched_car = car_index
+                if car_index != self._latched_car:
+                    return
             self.is_connected = True
             # No RPM on this feed (shared-memory only): dispatch 0 so the
             # rev LEDs stay dark rather than show garbage.
@@ -173,6 +176,9 @@ class ACCBroadcastTelemetry(BaseTelemetryClient):
             if not r:
                 if self.is_connected and time.monotonic() - self._last_rx > 4.0:
                     self.is_connected = False
+                    self._connection_id = None
+                    self._focused_car = None
+                    self._latched_car = None
                 continue
             try:
                 data, _addr = self._sock.recvfrom(65535)

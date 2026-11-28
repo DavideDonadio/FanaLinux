@@ -52,7 +52,7 @@ class TuningProfile:
                         coerced[k] = str(v)
                     else:
                         coerced[k] = int(float(v))
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     coerced[k] = valid_fields[k].default
         return cls(**coerced)
 

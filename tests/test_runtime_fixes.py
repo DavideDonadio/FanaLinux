@@ -464,7 +464,7 @@ class TestFfDriverProbe(unittest.TestCase):
 
 class TestUdevRule(unittest.TestCase):
     def test_no_world_writable_mode(self):
-        rule = PROJECT_ROOT / "udev" / "99-fanatec-fanalinux.rules"
+        rule = PROJECT_ROOT / "udev" / "70-fanatec-fanalinux.rules"
         text = rule.read_text()
         self.assertNotIn("0666", text)
         self.assertIn("uaccess", text)

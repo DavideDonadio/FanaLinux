@@ -24,11 +24,13 @@ class ForzaTelemetry(UdpTelemetryClient):
     RECV_SIZE = 1024
 
     # Minimum packet lengths for Forza 'Car Dash' packet format:
-    # - 311 bytes: Forza Motorsport 7 Dash format
-    # - 324 bytes: Forza Horizon 4/5 & Forza Motorsport (2023) Dash format
+    # - 311 bytes: Forza Motorsport 7 Dash format (unshifted)
+    # - 324 bytes: Forza Horizon 4/5 Car Dash format (+12-byte Horizon header)
+    # - 331 bytes: Forza Motorsport (2023) Dash format (unshifted + 20 trailing bytes)
     MIN_PACKET_SIZE = 311
     FM7_PACKET_SIZE = 311
     DASH_PACKET_SIZE = 324
+    FM2023_PACKET_SIZE = 331
     SLED_PACKET_SIZE = 232
 
     def __init__(self,
@@ -53,9 +55,9 @@ class ForzaTelemetry(UdpTelemetryClient):
     def process_packet(self, data: bytes):
         """
         Parse raw Forza 'Data Out' packet and dispatch to listener.
-        Supports both:
-          - FM7 311-byte layout (speed at 244, inputs at 307)
-          - FH4/FH5/FM2023 324-byte layout (speed at 256, inputs at 312)
+        Supports:
+          - FM7 (311 bytes) & FM2023 (331 bytes): speed at 244, throttle 303, brake 304, gear 307, steer 308
+          - FH4 / FH5 (324 bytes, +12-byte Horizon header): speed at 256, throttle 315, brake 316, gear 319, steer 320
         """
         try:
             pkt_len = len(data)
@@ -98,24 +100,27 @@ class ForzaTelemetry(UdpTelemetryClient):
             wheel_speed = (float(ws_fl), float(ws_fr), float(ws_rl), float(ws_rr))
 
             # Branch offsets by packet version:
-            # - FM7 Dash format: 311 bytes (speed at 244, gear at 307, steer at 308)
-            # - FH4 / FH5 / FM2023 Car Dash format: >= 324 bytes (speed at 256, gear at 312, steer at 313)
-            if pkt_len >= self.DASH_PACKET_SIZE:
+            # - FH4 / FH5 Car Dash format: 324 bytes (+12-byte Horizon header)
+            # - FM7 (311 bytes) and FM2023 (331 bytes): unshifted Dash layout
+            is_horizon = self.DASH_PACKET_SIZE <= pkt_len < self.FM2023_PACKET_SIZE
+            if is_horizon:
                 speed_ms = struct.unpack_from("<f", data, 256)[0]
-                raw_gear, raw_steer, raw_throttle, raw_brake = struct.unpack_from("<BbBB", data, 312)
+                raw_throttle, raw_brake = struct.unpack_from("<BB", data, 315)
+                raw_gear, raw_steer = struct.unpack_from("<Bb", data, 319)
             else:
                 speed_ms = struct.unpack_from("<f", data, 244)[0]
-                raw_gear, raw_steer, raw_throttle, raw_brake = struct.unpack_from("<BbBB", data, 307)
+                raw_throttle, raw_brake = struct.unpack_from("<BB", data, 303)
+                raw_gear, raw_steer = struct.unpack_from("<Bb", data, 307)
 
             speed_kmh = max(0.0, float(speed_ms * 3.6))
 
-            # Gear mapping: 0 = Reverse (-1), 1 = Neutral (0), 2 = 1st (1), 3 = 2nd (2)...
+            # Gear mapping: 0 = Reverse (-1), 11 = Neutral (0), 1..10 = 1st..10th
             if raw_gear == 0:
                 gear = -1
-            elif raw_gear == 1:
+            elif raw_gear == 11:
                 gear = 0
             else:
-                gear = raw_gear - 1
+                gear = raw_gear
 
             steer_angle = float(raw_steer) / 127.0
             throttle = float(raw_throttle) / 255.0

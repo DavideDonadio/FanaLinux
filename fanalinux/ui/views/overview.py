@@ -44,10 +44,16 @@ PEDAL_IMAGES = {0x183B: "clubsport_v3.png"}
 
 
 class OverviewView(Adw.PreferencesPage):
-    def __init__(self, device, on_rim_changed: Callable[[dict], None] | None = None):
+    def __init__(
+        self,
+        device,
+        on_rim_changed: Callable[[dict], None] | None = None,
+        on_toast_requested: Callable[[str], None] | None = None,
+    ):
         super().__init__()
         self.device = device
         self.on_rim_changed = on_rim_changed
+        self.on_toast_requested = on_toast_requested
         self._button_chips = {}
         self.hardware_config = load_hardware_config()
         self.current_rim_info = get_rim_info(self.hardware_config.rim_id)
@@ -556,6 +562,7 @@ class OverviewView(Adw.PreferencesPage):
         self._ff_installing = False
         self.ff_btn.set_sensitive(True)
         if ok:
+            self._ff_update_available = False
             if self.on_toast_requested:
                 self.on_toast_requested("FFB driver installed — unplug/replug the wheel")
         elif self.on_toast_requested:
@@ -611,9 +618,11 @@ class OverviewView(Adw.PreferencesPage):
             self.rim_badge.add_css_class("warning")
         else:
             self.rim_dot.remove_css_class("status-dot-online")
+            self.rim_dot.remove_css_class("status-dot-warning")
             self.rim_dot.add_css_class("status-dot-offline")
             self.rim_badge.set_text(text)
             self.rim_badge.remove_css_class("success")
+            self.rim_badge.remove_css_class("warning")
             self.rim_badge.add_css_class("error")
 
     def set_pedals(self, product_id: int | None):

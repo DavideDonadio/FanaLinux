@@ -13,6 +13,8 @@ dependency is missing.
 """
 
 import logging
+import os
+import tempfile
 import time
 import urllib.request
 from collections.abc import Callable
@@ -80,19 +82,33 @@ class PulseTelemetry(BaseTelemetryClient):
             tag = redir.url.rstrip("/").rsplit("/", 1)[-1]
         asset_url = f"{latest_url}{tag}-Windows-x64-MinGW-w64.zip"
         tmp_zip = PULSE_DLL_CACHE.with_suffix(".zip")
+        tmp_dll: Path | None = None
         PULSE_DLL_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(asset_url, timeout=120) as resp, open(tmp_zip, "wb") as f:
-            f.write(resp.read())
-        with zipfile.ZipFile(tmp_zip) as zf:
-            dll_names = [n for n in zf.namelist() if n.lower().endswith("isimotor_pulse.dll")]
-            if not dll_names:
-                raise RuntimeError("Downloaded archive contains no isiMotor_Pulse.dll.")
-            with zf.open(dll_names[0]) as src, open(PULSE_DLL_CACHE, "wb") as f:
-                f.write(src.read())
         try:
-            tmp_zip.unlink()
-        except OSError:
-            pass
+            with urllib.request.urlopen(asset_url, timeout=120) as resp, open(tmp_zip, "wb") as f:
+                f.write(resp.read())
+            with zipfile.ZipFile(tmp_zip) as zf:
+                dll_names = [n for n in zf.namelist() if n.lower().endswith("isimotor_pulse.dll")]
+                if not dll_names:
+                    raise RuntimeError("Downloaded archive contains no isiMotor_Pulse.dll.")
+                fd, tmp_dll_name = tempfile.mkstemp(
+                    dir=PULSE_DLL_CACHE.parent, prefix=".isiMotor_Pulse_", suffix=".tmp"
+                )
+                tmp_dll = Path(tmp_dll_name)
+                with zf.open(dll_names[0]) as src, os.fdopen(fd, "wb") as dst:
+                    dst.write(src.read())
+            os.replace(tmp_dll, PULSE_DLL_CACHE)
+            tmp_dll = None
+        finally:
+            try:
+                tmp_zip.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if tmp_dll is not None:
+                try:
+                    tmp_dll.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return PULSE_DLL_CACHE
 
     def stop(self):

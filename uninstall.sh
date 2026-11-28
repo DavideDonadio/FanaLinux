@@ -42,11 +42,12 @@ command -v update-desktop-database &>/dev/null && update-desktop-database "$HOME
 command -v gtk-update-icon-cache &>/dev/null && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" &>/dev/null || true
 
 # Udev rule removal prompt
-UDEV_FILE="/etc/udev/rules.d/99-fanatec-fanalinux.rules"
-if [ -f "$UDEV_FILE" ]; then
-    read -rp "Remove Fanatec udev permissions rule ($UDEV_FILE)? (y/N): " REMOVE_UDEV
+UDEV_FILE="/etc/udev/rules.d/70-fanatec-fanalinux.rules"
+UDEV_LEGACY="/etc/udev/rules.d/99-fanatec-fanalinux.rules"
+if [ -f "$UDEV_FILE" ] || [ -f "$UDEV_LEGACY" ]; then
+    read -rp "Remove Fanatec udev permissions rule(s) (/etc/udev/rules.d/{70,99}-fanatec-fanalinux.rules)? (y/N): " REMOVE_UDEV
     if [[ "$REMOVE_UDEV" =~ ^[Yy]$ ]]; then
-        sudo rm -f "$UDEV_FILE"
+        sudo rm -f "$UDEV_FILE" "$UDEV_LEGACY"
         sudo udevadm control --reload-rules
         sudo udevadm trigger
         echo -e "${GREEN}[✓] Udev rule removed.${NC}"

@@ -238,11 +238,13 @@ class GameDetector:
         # Baseline config version 3: pre-0.5.1 migrations are dropped —
         # no public installs predate them, and fill-defaults below covers
         # every game that matters.
+        raw_version = 3
         self.config_version = 3
         data = load_json_dict(CONFIG_PATH)
         if data is not None:
             try:
-                self.config_version = max(3, int(data.get("config_version", 3)))
+                raw_version = int(data.get("config_version", 3))
+                self.config_version = max(3, raw_version)
                 self.enabled = bool(data.get("enabled", True))
                 self.poll_interval = data.get("poll_interval", 1.5)
                 self.fallback_preset = str(data.get("fallback_preset", "Default"))
@@ -254,7 +256,7 @@ class GameDetector:
         # Stamp up to the baseline, never down: a newer config from the
         # future keeps its version (forward compatibility). Pre-baseline
         # configs only need the stamp — fill-defaults below does the work.
-        needs_migration_save = self.config_version < 3
+        needs_migration_save = raw_version < 3
         self.config_version = max(3, self.config_version)
 
         # Fill default mappings for builtins if not present

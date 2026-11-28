@@ -19,7 +19,7 @@ On Linux distributions other than NixOS, install the rules from this checkout
 and enable uinput once:
 
 ```sh
-sudo install -m 644 udev/99-fanatec-fanalinux.rules /etc/udev/rules.d/
+sudo install -m 644 udev/70-fanatec-fanalinux.rules /etc/udev/rules.d/
 sudo install -m 644 udev/70-fanalinux-pedals.rules /etc/udev/rules.d/
 sudo install -m 644 udev/fanalinux-pedals.conf /etc/modules-load.d/
 sudo modprobe uinput

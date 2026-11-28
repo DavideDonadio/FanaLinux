@@ -1,0 +1,452 @@
+"""Focused regression tests for core hardware & services audit fixes."""
+
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+
+class TestDriverSetupFixes(unittest.TestCase):
+    def test_root_command_never_runs_git_and_chains_dkms_removals_with_semicolon(self):
+        from fanalinux.core import driver_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = os.path.join(tmp, "repo")
+            log_path = os.path.join(tmp, "driver-install.log")
+            os.makedirs(repo_dir)
+            # Create a real tiny git repo so `git archive`, `status`, `rev-parse`, `describe` run cleanly.
+            subprocess.run(["git", "init", repo_dir], check=True, capture_output=True)
+            subprocess.run(["git", "-C", repo_dir, "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", repo_dir, "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", repo_dir, "remote", "add", "origin", driver_setup.REPO_URL], check=True)
+            with open(os.path.join(repo_dir, "install.sh"), "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            subprocess.run(["git", "-C", repo_dir, "add", "install.sh"], check=True)
+            subprocess.run(["git", "-C", repo_dir, "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", repo_dir, "tag", "0.3.0"], check=True)
+
+            captured_pkexec = []
+            real_run = subprocess.run
+
+            def fake_run(cmd, *args, **kwargs):
+                if cmd[0] == "git" and len(cmd) > 3 and cmd[3] in ("fetch", "reset"):
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                if cmd[0] == "pkexec":
+                    captured_pkexec.append(cmd)
+                    return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+                return real_run(cmd, *args, **kwargs)
+
+            with patch.object(driver_setup, "CACHE_DIR", repo_dir), \
+                    patch.object(driver_setup, "LOG_PATH", log_path), \
+                    patch.object(driver_setup, "_dkms_versions", side_effect=[["0.2.1", "0.2.2"], ["0.3.0"]]), \
+                    patch("shutil.which", return_value="/usr/bin/fake"), \
+                    patch("subprocess.run", side_effect=fake_run):
+                ok, _ = driver_setup.run_install(update=False)
+
+            self.assertTrue(ok)
+            self.assertEqual(len(captured_pkexec), 1)
+            root_cmd = captured_pkexec[0][-1]
+            # Root must never run git or copy .git
+            self.assertNotIn("git ", root_cmd)
+            self.assertNotIn("cp -a", root_cmd)
+            self.assertIn("sha256sum -c -", root_cmd)
+            self.assertIn("tar -xf", root_cmd)
+            # Multi-version dkms removals must be independent (|| true per version, chained with ;)
+            self.assertIn("(dkms remove -m hid-fanatec -v 0.2.1 --all || true); (dkms remove -m hid-fanatec -v 0.2.2 --all || true)", root_cmd)
+
+    def test_dirty_cache_tree_is_refused(self):
+        from fanalinux.core import driver_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = os.path.join(tmp, "repo")
+            log_path = os.path.join(tmp, "driver-install.log")
+            os.makedirs(repo_dir)
+            subprocess.run(["git", "init", repo_dir], check=True, capture_output=True)
+            subprocess.run(["git", "-C", repo_dir, "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", repo_dir, "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", repo_dir, "remote", "add", "origin", driver_setup.REPO_URL], check=True)
+            with open(os.path.join(repo_dir, "install.sh"), "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            subprocess.run(["git", "-C", repo_dir, "add", "install.sh"], check=True)
+            subprocess.run(["git", "-C", repo_dir, "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", repo_dir, "tag", "0.3.0"], check=True)
+            # Dirty the tree
+            with open(os.path.join(repo_dir, "install.sh"), "a") as f:
+                f.write("echo tampered\n")
+
+            real_run = subprocess.run
+
+            def fake_run(cmd, *args, **kwargs):
+                if cmd[0] == "git" and len(cmd) > 3 and cmd[3] in ("fetch", "reset"):
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                if cmd[0] == "pkexec":
+                    self.fail("pkexec must not be invoked on a dirty tree")
+                return real_run(cmd, *args, **kwargs)
+
+            with patch.object(driver_setup, "CACHE_DIR", repo_dir), \
+                    patch.object(driver_setup, "LOG_PATH", log_path), \
+                    patch.object(driver_setup, "_dkms_versions", return_value=[]), \
+                    patch("shutil.which", return_value="/usr/bin/fake"), \
+                    patch("subprocess.run", side_effect=fake_run):
+                ok, msg = driver_setup.run_install(update=False)
+
+            self.assertFalse(ok)
+            self.assertIn("dirty", msg.lower())
+
+
+class TestEvdevListenerFixes(unittest.TestCase):
+    def test_eviocgname_matches_buffer_size(self):
+        from fanalinux.core.evdev_listener import _eviocgname
+        self.assertEqual(_eviocgname(256), 0x81004506)
+        self.assertEqual(_eviocgname(512), 0x82004506)
+
+    def test_find_device_node_skips_usb_pedals_by_id_and_pid(self):
+        from fanalinux.core import evdev_listener
+        from fanalinux.core.evdev_listener import EvdevListener
+
+        listener = EvdevListener()
+
+        # 1) by-id path skips pedals and picks wheelbase
+        def fake_glob_by_id(pat):
+            if pat == "/dev/input/by-id/*Fanatec*-event-joystick":
+                return [
+                    "/dev/input/by-id/usb-Fanatec_ClubSport_Pedals_V3-event-joystick",
+                    "/dev/input/by-id/usb-Fanatec_CSL_DD-event-joystick",
+                ]
+            return []
+
+        with patch.object(evdev_listener.glob, "glob", side_effect=fake_glob_by_id), \
+                patch.object(evdev_listener.os, "open", side_effect=OSError("no device")):
+            self.assertEqual(
+                listener.find_device_node(),
+                "/dev/input/by-id/usb-Fanatec_CSL_DD-event-joystick",
+            )
+
+        # 2) /dev/input/event* fallback skips pedal PID (0x183B) even without "PEDAL" in name
+        def fake_glob_events(pat):
+            if pat == "/dev/input/event*":
+                return ["/dev/input/event1", "/dev/input/event2"]
+            return []
+
+        fds = {"/dev/input/event1": 101, "/dev/input/event2": 102}
+
+        def fake_ioctl(fd, req, buf):
+            if req == evdev_listener._eviocgname(len(buf)):
+                label = b"FANATEC Device\x00"
+                buf[:len(label)] = label
+            elif req == evdev_listener._EVIOCGID:
+                pid = 0x183B if fd == 101 else 0x0020
+                buf[:8] = struct.pack("HHHH", 0x0003, 0x0EB7, pid, 1)
+            return 0
+
+        with patch.object(evdev_listener.glob, "glob", side_effect=fake_glob_events), \
+                patch.object(evdev_listener.os, "open", side_effect=lambda p, *_: fds[p]), \
+                patch.object(evdev_listener.os, "close"), \
+                patch.object(evdev_listener.fcntl, "ioctl", side_effect=fake_ioctl):
+            self.assertEqual(listener.find_device_node(), "/dev/input/event2")
+
+    def test_worker_ignores_blocking_io_isolates_callback_and_clears_node_on_disconnect(self):
+        from fanalinux.core import evdev_listener
+        from fanalinux.core.evdev_listener import EVENT_FORMAT, EV_KEY, EvdevListener
+
+        seen = []
+
+        def flaky_button(btn, pressed):
+            seen.append((btn, pressed))
+            if len(seen) == 1:
+                raise RuntimeError("boom in user callback")
+
+        listener = EvdevListener(on_button=flaky_button)
+        listener._fd = 77
+        listener.device_node = "/dev/input/event9"
+        listener._running = True
+
+        pkt1 = struct.pack(EVENT_FORMAT, 0, 0, EV_KEY, 288, 1)
+        pkt2 = struct.pack(EVENT_FORMAT, 0, 0, EV_KEY, 288, 0)
+        reads = [BlockingIOError(), pkt1, pkt2, OSError("ENODEV")]
+
+        def fake_read(_fd, _n):
+            item = reads.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with patch.object(evdev_listener.select, "select", return_value=([77], [], [])), \
+                patch.object(evdev_listener.os, "read", side_effect=fake_read), \
+                patch.object(evdev_listener.os, "close") as mock_close:
+            listener._worker()
+
+        # Both events were processed despite BlockingIOError and callback exception
+        self.assertEqual(seen, [(1, True), (1, False)])
+        self.assertFalse(listener._running)
+        self.assertIsNone(listener.device_node)
+        self.assertIsNone(listener._fd)
+        mock_close.assert_called_once_with(77)
+
+        # Calling stop() afterwards must not double-close
+        with patch.object(evdev_listener.os, "close") as mock_close2:
+            listener.stop()
+        mock_close2.assert_not_called()
+
+    def test_start_closes_fd_on_post_open_failure_and_stops_previous(self):
+        from fanalinux.core import evdev_listener
+        from fanalinux.core.evdev_listener import EvdevListener
+
+        listener = EvdevListener()
+        listener.find_device_node = lambda: "/dev/input/event5"
+
+        with patch.object(evdev_listener.os, "open", return_value=55), \
+                patch.object(evdev_listener.os, "close") as mock_close, \
+                patch.object(evdev_listener.threading, "Thread", side_effect=RuntimeError("thread fail")):
+            self.assertFalse(listener.start())
+
+        mock_close.assert_called_once_with(55)
+        self.assertIsNone(listener._fd)
+        self.assertIsNone(listener.device_node)
+        self.assertFalse(listener._running)
+
+        # If already holding an fd, start() calls stop() first
+        listener._fd = 66
+        listener._running = True
+        listener.find_device_node = lambda: None
+        with patch.object(evdev_listener.os, "close") as mock_close_prev:
+            self.assertFalse(listener.start())
+        mock_close_prev.assert_called_once_with(66)
+        self.assertIsNone(listener._fd)
+
+    def test_ev_key_autorepeat_is_ignored(self):
+        from fanalinux.core.evdev_listener import EV_KEY, EvdevListener
+
+        events = []
+        listener = EvdevListener(on_button=lambda btn, pressed: events.append((btn, pressed)))
+        listener._process_event(EV_KEY, 288, 1)
+        listener._process_event(EV_KEY, 288, 2)  # autorepeat -> ignored
+        listener._process_event(EV_KEY, 288, 0)
+        self.assertEqual(events, [(1, True), (1, False)])
+
+
+class TestDeviceFixes(unittest.TestCase):
+    def test_check_connection_handles_select_type_error_and_closed_fd(self):
+        from fanalinux.core import device as dev_mod
+        from fanalinux.core.device import FanatecBase
+
+        dev = FanatecBase()
+        dev._fd = 12
+        dev.connected = True
+        dev.hidraw_path = "/dev/hidraw0"
+
+        with patch.object(dev_mod.os.path, "exists", return_value=True), \
+                patch.object(dev_mod, "select", side_effect=TypeError("bad fd")), \
+                patch.object(dev_mod.os, "close") as mock_close:
+            self.assertFalse(dev.check_connection())
+        self.assertFalse(dev.connected)
+        self.assertIsNone(dev._fd)
+        mock_close.assert_called_once_with(12)
+
+    def test_connect_closes_previous_fd_and_cleans_up_on_init_exception(self):
+        from fanalinux.core import device as dev_mod
+        from fanalinux.core.device import FanatecBase
+
+        dev = FanatecBase()
+        dev._fd = 10  # stale fd
+        dev.find_hidraw_path = lambda: ("/dev/hidraw3", 0x0020)
+        dev.detect_rim = lambda: (_ for _ in ()).throw(RuntimeError("detect failed"))
+
+        closed = []
+        with patch.object(dev_mod.os, "open", return_value=20), \
+                patch.object(dev_mod.os, "close", side_effect=lambda fd: closed.append(fd)):
+            self.assertFalse(dev.connect())
+
+        self.assertEqual(closed, [10, 20])
+        self.assertIsNone(dev._fd)
+        self.assertFalse(dev.connected)
+
+    def test_led_methods_snapshot_rim_without_race(self):
+        from fanalinux.core.device import FanatecBase, FanatecRim
+
+        class RacingBase(FanatecBase):
+            def __init__(self):
+                super().__init__()
+                self._rim_reads = 0
+
+            @property
+            def rim(self):
+                self._rim_reads += 1
+                # First read sees a rim; a second unsnapshotted read would see None.
+                return FanatecRim() if self._rim_reads == 1 else None
+
+            @rim.setter
+            def rim(self, value):
+                pass
+
+        dev = RacingBase()
+        dev.write_report = MagicMock(return_value=64)
+        dev.set_revleds([(255, 0, 0)] * 9)
+        dev._rim_reads = 0
+        dev.set_flagleds([(0, 255, 0)] * 6)
+        self.assertEqual(dev.write_report.call_count, 2)
+
+    def test_sysfs_scans_continue_past_failing_entries(self):
+        from fanalinux.core import device as dev_mod
+        from fanalinux.core.device import FanatecBase
+
+        dev = FanatecBase()
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = os.path.join(tmp, "0003:0EB7:183B.0001")
+            good = os.path.join(tmp, "0003:0EB7:0020.0002")
+            os.makedirs(bad)
+            os.makedirs(good)
+            Path(bad, "rim_id").write_text("not_an_int\n")
+            Path(good, "rim_id").write_text("10\n")
+            Path(bad, "fw_version_rim").write_text("")
+            Path(good, "fw_version_rim").write_text("47\n")
+
+            with patch.object(dev_mod.glob, "glob", return_value=[bad, good]):
+                self.assertEqual(dev._read_sysfs_rim_id(), 10)
+                self.assertEqual(dev.read_rim_fw(), "47")
+
+
+class TestPedalsBlockingIOFix(unittest.TestCase):
+    def test_session_continues_on_blocking_io_error(self):
+        from evdev import AbsInfo, InputEvent, ecodes
+        from fanalinux.core import pedals
+
+        mapper = pedals.PedalMapper(100)
+        device = MagicMock()
+        device.capabilities.side_effect = lambda absinfo=True: {
+            ecodes.EV_ABS: [ecodes.ABS_Y],
+            ecodes.EV_KEY: [],
+        }
+        device.absinfo.return_value = AbsInfo(0, 0, 100, 0, 0, 0)
+        device.active_keys.return_value = []
+
+        calls = 0
+
+        def poll(*_):
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                mapper._stop.set()
+            return [device], [], []
+
+        device.read.side_effect = [
+            BlockingIOError(),
+            [InputEvent(0, 0, ecodes.EV_ABS, ecodes.ABS_Y, 50)],
+        ]
+
+        virtual = MagicMock()
+        virtual.__enter__.return_value = virtual
+        with patch.object(pedals.UInput, "from_device", return_value=virtual), \
+                patch.object(pedals.select, "select", side_effect=poll):
+            mapper._session(device)
+
+        # Did not raise or tear down early; processed second read
+        self.assertEqual(mapper.output, 0.5)
+        self.assertEqual(calls, 2)
+
+
+class TestPresetsFixes(unittest.TestCase):
+    def test_path_traversal_blocked_on_load_and_delete(self):
+        from fanalinux.core import presets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            presets_dir = root / "presets"
+            presets_dir.mkdir()
+            outside = root / "secret.json"
+            outside.write_text(json.dumps({"name": "secret", "ff": 42}))
+
+            with patch.object(presets, "PRESETS_DIR", presets_dir), \
+                    patch.object(presets, "OLD_PRESETS_DIR", root / "old"):
+                self.assertIsNone(presets.load_preset("../secret"))
+                self.assertFalse(presets.delete_preset("../secret"))
+                self.assertTrue(outside.exists())
+
+    def test_factory_preset_deletion_persists_while_default_recreated(self):
+        from fanalinux.core import presets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            presets_dir = root / "presets"
+            with patch.object(presets, "PRESETS_DIR", presets_dir), \
+                    patch.object(presets, "OLD_PRESETS_DIR", root / "old"):
+                initial = presets.list_presets()
+                self.assertIn("Drift", initial)
+                self.assertIn("Default", initial)
+
+                self.assertTrue(presets.delete_preset("Drift"))
+                after_delete = presets.list_presets()
+                self.assertNotIn("Drift", after_delete)
+
+                # Removing Default.json manually is still restored on init
+                (presets_dir / "Default.json").unlink()
+                after_default_removed = presets.list_presets()
+                self.assertIn("Default", after_default_removed)
+                self.assertNotIn("Drift", after_default_removed)
+
+
+class TestTuningOverflowFix(unittest.TestCase):
+    def test_from_dict_handles_overflow_error(self):
+        from fanalinux.core.tuning import TuningProfile
+
+        prof = TuningProfile.from_dict({"ff": float("inf"), "sen": "1e400", "ndp": 35})
+        self.assertEqual(prof.ff, 100)   # default
+        self.assertEqual(prof.sen, 0)    # default
+        self.assertEqual(prof.ndp, 35)
+
+
+class TestUpdatesPrereleaseFix(unittest.TestCase):
+    def test_prerelease_ordering(self):
+        from fanalinux.core.updates import is_newer
+
+        self.assertTrue(is_newer("1.0.0-rc1", "1.0.0"))
+        self.assertFalse(is_newer("1.0.0", "1.0.0-rc1"))
+        self.assertTrue(is_newer("1.0.0-alpha", "1.0.0-beta"))
+        self.assertTrue(is_newer("1.0.0-rc2", "1.0.0-rc10"))
+        self.assertFalse(is_newer("1.0.0-rc1", "1.0.0-rc1"))
+
+
+class TestDetectorMigrationSaveFix(unittest.TestCase):
+    def test_pre_v3_config_triggers_migration_save(self):
+        from fanalinux.core import detector
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "game_profiles.json"
+            # Pre-populate all builtin mappings so ONLY config_version < 3 triggers migration save
+            mappings = {
+                g["id"]: {
+                    "enabled": True,
+                    "preset": g.get("default_preset", "Default"),
+                    "auto_telemetry": g.get("has_telemetry", False),
+                }
+                for g in detector.BUILTIN_GAMES
+            }
+            cfg.write_text(json.dumps({
+                "config_version": 2,
+                "enabled": True,
+                "poll_interval": 1.5,
+                "fallback_preset": "Default",
+                "game_mappings": mappings,
+                "custom_games": [],
+            }))
+
+            with patch.object(detector, "CONFIG_PATH", cfg), \
+                    patch.object(detector, "OLD_CONFIG_PATH", Path(tmp) / "old.json"):
+                det = detector.GameDetector()
+                self.assertEqual(det.config_version, 3)
+
+            saved = json.loads(cfg.read_text())
+            self.assertEqual(saved["config_version"], 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

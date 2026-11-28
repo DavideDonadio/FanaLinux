@@ -130,8 +130,25 @@ DEFAULT_FACTORY_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+def _preset_path(name: str) -> Path | None:
+    """Resolve a preset name safely inside PRESETS_DIR, or None if invalid."""
+    if not isinstance(name, str) or not name or any(c in name for c in ("/", "\\", "\x00")):
+        return None
+    if name in (".", ".."):
+        return None
+    base = PRESETS_DIR.resolve()
+    candidate = (PRESETS_DIR / f"{name}.json").resolve()
+    try:
+        candidate.relative_to(base)
+    except ValueError:
+        return None
+    if candidate.parent != base:
+        return None
+    return candidate
+
+
 def init_default_presets() -> None:
-    """Ensure preset directory exists and seed factory presets if not present."""
+    """Ensure preset directory exists and seed factory presets once (Default always ensured)."""
     PRESETS_DIR.mkdir(parents=True, exist_ok=True)
     # Migrate from old directory if present
     if OLD_PRESETS_DIR.exists() and not any(PRESETS_DIR.iterdir()):
@@ -141,7 +158,12 @@ def init_default_presets() -> None:
             except Exception:
                 pass
 
+    marker = PRESETS_DIR / ".seeded"
+    seed_all = not marker.exists()
+
     for name, data in DEFAULT_FACTORY_PRESETS.items():
+        if not seed_all and name != "Default":
+            continue
         filepath = PRESETS_DIR / f"{name}.json"
         if not filepath.exists():
             try:
@@ -150,6 +172,12 @@ def init_default_presets() -> None:
                 logger.info(f"Seeded factory preset: {filepath}")
             except Exception as e:
                 logger.error(f"Failed to seed factory preset {name}: {e}")
+
+    if seed_all:
+        try:
+            marker.touch()
+        except Exception as e:
+            logger.error(f"Failed to write preset seed marker: {e}")
 
 
 def list_presets() -> list[str]:
@@ -169,8 +197,8 @@ def list_presets() -> list[str]:
 
 def load_preset(name: str) -> TuningProfile | None:
     """Load a tuning profile by name."""
-    filepath = PRESETS_DIR / f"{name}.json"
-    if not filepath.exists():
+    filepath = _preset_path(name)
+    if filepath is None or not filepath.exists():
         return None
     try:
         with open(filepath, "r", encoding="utf-8") as f:
@@ -211,8 +239,8 @@ def delete_preset(name: str) -> bool:
     """Delete a user preset (cannot delete 'Default')."""
     if name == "Default":
         return False
-    filepath = PRESETS_DIR / f"{name}.json"
-    if filepath.exists():
+    filepath = _preset_path(name)
+    if filepath is not None and filepath.exists():
         try:
             filepath.unlink()
             return True

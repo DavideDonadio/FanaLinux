@@ -82,12 +82,14 @@ class TestAuditBatch2(unittest.TestCase):
         # Case 1: throttle + front spin, no brake -> TC, no ABS.
         pkt = bytearray(base)
         struct.pack_into("<4f", pkt, 84, 0.6, 0.6, 0.0, 0.0)
-        struct.pack_into("<BbBB", pkt, 312, 4, 0, 200, 0)
+        struct.pack_into("<BB", pkt, 315, 200, 0)
+        struct.pack_into("<Bb", pkt, 319, 4, 0)
         client.process_packet(bytes(pkt))
         # Case 2: braking + positive spin only -> neither ABS nor TC.
         pkt2 = bytearray(base)
         struct.pack_into("<4f", pkt2, 84, 0.6, 0.6, 0.0, 0.0)
-        struct.pack_into("<BbBB", pkt2, 312, 4, 0, 0, 200)
+        struct.pack_into("<BB", pkt2, 315, 0, 200)
+        struct.pack_into("<Bb", pkt2, 319, 4, 0)
         client.process_packet(bytes(pkt2))
         self.assertEqual(len(seen), 2)
         self.assertTrue(seen[0][0][4])
