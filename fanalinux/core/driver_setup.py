@@ -198,7 +198,8 @@ def run_install(update: bool = False) -> tuple:
                                capture_output=True, text=True, timeout=60)
             if r.returncode != 0:
                 return False, "Cannot determine driver version from the clone; aborting"
-        emit(f"Driver tree version: {r.stdout.strip()}")
+        tree_version = r.stdout.strip()
+        emit(f"Driver tree version: {tree_version}")
 
         # The privileged step executes a script from a user-writable cache:
         # refuse when the checkout points anywhere but upstream.
@@ -225,13 +226,21 @@ def run_install(update: bool = False) -> tuple:
         # existing entries are removed first (no-op on a clean system). If the
         # new build then fails, the same privileged script reinstalls the old
         # sources from /usr/src before reporting failure.
-        dkms_dir = "/var/lib/dkms/hid-fanatec"
-        try:
-            old_versions = sorted(os.listdir(dkms_dir)) if os.path.isdir(dkms_dir) else []
-        except OSError:
-            old_versions = []
+        # Authoritative version list: /var/lib/dkms also collects junk dirs
+        # (a bare autoinstaller run once created a literal
+        # "kernel-<ver>" entry; ancient builds fingerprinted "unknown").
+        # Raw listdir would try to remove/reinstall those and poison the chain.
+        invalidate_installed_version()
+        old_versions = sorted(_dkms_versions())
         removals = " && ".join(
             f"dkms remove -m hid-fanatec -v {shlex.quote(v)} --all" for v in old_versions)
+        # Distro post-transaction hooks (e.g. Fedora's dkms_autoinstaller) may
+        # exit nonzero after doing their job. That noise must not abort the
+        # chain: the module is gone either way, and upstream install.sh refuses
+        # when anything is still listed, so a genuinely stuck removal surfaces
+        # there instead of bricking the rig with no rollback.
+        if removals:
+            removals += " || true"
         # Trust boundary: the cache is user-writable, so root never executes
         # from it. Pin the verified HEAD before auth; the privileged script
         # copies the tree to a root-owned stage and aborts unless origin, HEAD
@@ -255,7 +264,10 @@ def run_install(update: bool = False) -> tuple:
         post = "udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw"
         if removals and old_versions:
             rollback = " && ".join(
-                f"dkms install -m hid-fanatec -v {shlex.quote(v)} --all" for v in old_versions)
+                # NOTE: `dkms install` takes no --all on some distros; the
+                # current kernel is the one that matters, the rest rebuild
+                # via the autoinstaller hook on boot.
+                f"dkms install -m hid-fanatec -v {shlex.quote(v)}" for v in old_versions)
             root_cmd = (f"{removals} && (({install_cmd} && {post}) || "
                         f"{{ echo FANALINUX_ROLLBACK; {rollback}; exit 1; }})")
         elif removals:
@@ -271,6 +283,11 @@ def run_install(update: bool = False) -> tuple:
                            capture_output=True, text=True, timeout=900)
         emit(r.stdout + r.stderr)
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-12:])
+        # Distro hook noise can fail an install that actually landed: trust
+        # DKMS state over the exit code, and never roll back a live new build.
+        invalidate_installed_version()
+        if tree_version and tree_version in _dkms_versions():
+            return True, tail
         if r.returncode != 0:
             if "dismissed" in (r.stderr or "").lower() or r.returncode in (126, 127):
                 return False, "Administrator authentication cancelled"

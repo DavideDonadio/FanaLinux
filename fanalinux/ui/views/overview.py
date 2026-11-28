@@ -207,7 +207,7 @@ class OverviewView(Adw.PreferencesPage):
 
         info_group.add(self.rim_row)
 
-        # Firmware revisions: shown here once USB discovery lands
+        # Firmware revisions: rim live from 0.3.0+ sysfs, the rest once USB discovery lands
         def make_fw_row(title):
             row = Adw.ActionRow()
             row.set_title(title)
@@ -215,11 +215,12 @@ class OverviewView(Adw.PreferencesPage):
             lbl.add_css_class("val-badge")
             lbl.add_css_class("accent")
             row.add_suffix(lbl)
-            return row
+            return row, lbl
 
-        info_group.add(make_fw_row("Wheelbase Mainboard Firmware"))
-        info_group.add(make_fw_row("DirectDrive Motor Controller Firmware"))
-        info_group.add(make_fw_row("Steering Wheel Rim Firmware"))
+        info_group.add(make_fw_row("Wheelbase Mainboard Firmware")[0])
+        info_group.add(make_fw_row("DirectDrive Motor Controller Firmware")[0])
+        self.rim_fw_row, self.rim_fw_lbl = make_fw_row("Steering Wheel Rim Firmware")
+        info_group.add(self.rim_fw_row)
 
         # Kernel FFB driver: force feedback needs hid-fanatecff on the system
         self.ff_row = Adw.ActionRow()
@@ -561,7 +562,7 @@ class OverviewView(Adw.PreferencesPage):
             last = tail.splitlines()[-1] if tail else "unknown error"
             self.on_toast_requested(f"Driver install failed: {last}")
 
-    def set_rim_detection(self, rim, driver_present: bool = True) -> None:
+    def set_rim_detection(self, rim, driver_present: bool = True, fw_version=None) -> None:
         """Show the detected rim, or say so when detection failed.
 
         Mapped art: follow the wire (dropdown, image, dial).
@@ -572,6 +573,7 @@ class OverviewView(Adw.PreferencesPage):
             self.rim_row.set_title(rim.name)
             self.rim_row.set_subtitle(f"Detected — reported by base (ID 0x{type_id:02X})")
             self._set_rim_badge("Detected")
+            self.rim_fw_lbl.set_text(fw_version if fw_version else "Coming soon")
             for i, r in enumerate(KNOWN_RIMS):
                 if r["id"] == RIM_ART[type_id] and i != self._applied_rim_idx:
                     self._applied_rim_idx = i
@@ -581,10 +583,12 @@ class OverviewView(Adw.PreferencesPage):
             self.rim_row.set_title(rim.name)
             self.rim_row.set_subtitle("Detected, no render yet — showing configured image.")
             self._set_rim_badge("Detected")
+            self.rim_fw_lbl.set_text(fw_version if fw_version else "Coming soon")
         else:
             self.rim_row.set_title("Steering rim not detected")
             self.rim_row.set_subtitle("Check the rim connection — showing configured render.")
             self._set_rim_badge("Requires FFB driver" if not driver_present else "Not detected")
+            self.rim_fw_lbl.set_text("Coming soon")
 
     def _set_rim_badge(self, text: str) -> None:
         needs_driver = text == "Requires FFB driver"

@@ -96,6 +96,18 @@ class FanatecBase:
         rim_id = self._read_sysfs_rim_id()
         self.rim = FanatecRim.from_type_id(rim_id) if rim_id is not None else None
 
+    def read_rim_fw(self):
+        """Rim firmware from the 0.3.0+ sysfs file; None on older drivers."""
+        try:
+            for entry in glob.glob("/sys/bus/hid/devices/*:0EB7:*"):
+                path = os.path.join(entry, "fw_version_rim")
+                if os.path.exists(path):
+                    with open(path) as f:
+                        return f.read().strip() or None
+        except OSError:
+            pass
+        return None
+
     def detect_rim(self) -> FanatecRim | None:
         # Primary: kernel driver sysfs (always present, no timing race).
         # Fallback: one-shot hidraw read (driver-less systems, wheel turning).
