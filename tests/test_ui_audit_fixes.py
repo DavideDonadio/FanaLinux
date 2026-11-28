@@ -25,7 +25,7 @@ class TestOverviewAndWindowFixes(unittest.TestCase):
         from fanalinux.ui.views.overview import OverviewView
 
         toasts = []
-        dev = MagicMock(product_id=0x0020, connected=False)
+        dev = MagicMock(product_id=0x0020, connected=False, active_sen=900)
         view = OverviewView(dev, on_toast_requested=toasts.append)
         self.assertEqual(view.on_toast_requested, toasts.append)
 
@@ -43,7 +43,7 @@ class TestOverviewAndWindowFixes(unittest.TestCase):
     def test_rim_badge_clears_warning_classes(self):
         from fanalinux.ui.views.overview import OverviewView
 
-        dev = MagicMock(product_id=0x0020, connected=False)
+        dev = MagicMock(product_id=0x0020, connected=False, active_sen=900)
         view = OverviewView(dev)
 
         view._set_rim_badge("Requires FFB driver")
@@ -55,6 +55,43 @@ class TestOverviewAndWindowFixes(unittest.TestCase):
         self.assertFalse(view.rim_badge.has_css_class("warning"))
         self.assertTrue(view.rim_dot.has_css_class("status-dot-offline"))
         self.assertTrue(view.rim_badge.has_css_class("error"))
+
+    def test_firmware_rows_reflect_connection_and_rim_state(self):
+        from fanalinux.core.device import FanatecRim
+        from fanalinux.ui.views.overview import OverviewView
+
+        dev = MagicMock(product_id=0x0020, connected=False, active_sen=900)
+        view = OverviewView(dev)
+        # Initial disconnected state: em-dash dimmed
+        for lbl in (view.base_fw_lbl, view.motor_fw_lbl, view.rim_fw_lbl):
+            self.assertEqual(lbl.get_text(), "—")
+            self.assertTrue(lbl.has_css_class("dim-label"))
+            self.assertFalse(lbl.has_css_class("accent"))
+
+        # Base online -> base/motor "Not available" (dimmed)
+        view.set_connection_status(True)
+        self.assertEqual(view.base_fw_lbl.get_text(), "Not available")
+        self.assertEqual(view.motor_fw_lbl.get_text(), "Not available")
+
+        # Rim detected with firmware version -> accent
+        rim = FanatecRim(type_id=0x0A, name="ClubSport Formula V2.5")
+        view.set_rim_detection(rim, driver_present=True, fw_version="v47")
+        self.assertEqual(view.rim_fw_lbl.get_text(), "v47")
+        self.assertTrue(view.rim_fw_lbl.has_css_class("accent"))
+        self.assertFalse(view.rim_fw_lbl.has_css_class("dim-label"))
+
+        # Rim detected without fw_version (older driver) -> dimmed hint
+        view.set_rim_detection(rim, driver_present=True, fw_version=None)
+        self.assertEqual(view.rim_fw_lbl.get_text(), "Requires driver 0.3.0+")
+        self.assertTrue(view.rim_fw_lbl.has_css_class("dim-label"))
+
+        # Rim not detected / base disconnected -> em-dash dimmed
+        view.set_rim_detection(None, driver_present=True, fw_version=None)
+        self.assertEqual(view.rim_fw_lbl.get_text(), "—")
+        view.set_connection_status(False)
+        self.assertEqual(view.base_fw_lbl.get_text(), "—")
+        self.assertEqual(view.motor_fw_lbl.get_text(), "—")
+        self.assertEqual(view.rim_fw_lbl.get_text(), "—")
 
     def test_window_wires_overview_toast_and_removes_timers_on_close(self):
         from fanalinux.ui.window import MainWindow

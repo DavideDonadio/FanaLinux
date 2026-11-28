@@ -213,18 +213,20 @@ class OverviewView(Adw.PreferencesPage):
 
         info_group.add(self.rim_row)
 
-        # Firmware revisions: rim live from 0.3.0+ sysfs, the rest once USB discovery lands
+        # Firmware revisions: rim live from 0.3.0+ sysfs, base/motor not yet exposed
         def make_fw_row(title):
             row = Adw.ActionRow()
             row.set_title(title)
-            lbl = Gtk.Label(label="Coming soon")
+            lbl = Gtk.Label(label="—")
             lbl.add_css_class("val-badge")
-            lbl.add_css_class("accent")
+            lbl.add_css_class("dim-label")
             row.add_suffix(lbl)
             return row, lbl
 
-        info_group.add(make_fw_row("Wheelbase Mainboard Firmware")[0])
-        info_group.add(make_fw_row("DirectDrive Motor Controller Firmware")[0])
+        self.base_fw_row, self.base_fw_lbl = make_fw_row("Wheelbase Mainboard Firmware")
+        info_group.add(self.base_fw_row)
+        self.motor_fw_row, self.motor_fw_lbl = make_fw_row("DirectDrive Motor Controller Firmware")
+        info_group.add(self.motor_fw_row)
         self.rim_fw_row, self.rim_fw_lbl = make_fw_row("Steering Wheel Rim Firmware")
         info_group.add(self.rim_fw_row)
 
@@ -569,6 +571,16 @@ class OverviewView(Adw.PreferencesPage):
             last = tail.splitlines()[-1] if tail else "unknown error"
             self.on_toast_requested(f"Driver install failed: {last}")
 
+    @staticmethod
+    def _set_fw_label(lbl: Gtk.Label, text: str, active: bool = False) -> None:
+        lbl.set_text(text)
+        if active:
+            lbl.remove_css_class("dim-label")
+            lbl.add_css_class("accent")
+        else:
+            lbl.remove_css_class("accent")
+            lbl.add_css_class("dim-label")
+
     def set_rim_detection(self, rim, driver_present: bool = True, fw_version=None) -> None:
         """Show the detected rim, or say so when detection failed.
 
@@ -580,7 +592,14 @@ class OverviewView(Adw.PreferencesPage):
             self.rim_row.set_title(rim.name)
             self.rim_row.set_subtitle(f"Detected — reported by base (ID 0x{type_id:02X})")
             self._set_rim_badge("Detected")
-            self.rim_fw_lbl.set_text(fw_version if fw_version else "Coming soon")
+            if fw_version:
+                self._set_fw_label(self.rim_fw_lbl, fw_version, active=True)
+            else:
+                self._set_fw_label(
+                    self.rim_fw_lbl,
+                    "Requires driver 0.3.0+" if driver_present else "Not available",
+                    active=False,
+                )
             for i, r in enumerate(KNOWN_RIMS):
                 if r["id"] == RIM_ART[type_id] and i != self._applied_rim_idx:
                     self._applied_rim_idx = i
@@ -590,12 +609,19 @@ class OverviewView(Adw.PreferencesPage):
             self.rim_row.set_title(rim.name)
             self.rim_row.set_subtitle("Detected, no render yet — showing configured image.")
             self._set_rim_badge("Detected")
-            self.rim_fw_lbl.set_text(fw_version if fw_version else "Coming soon")
+            if fw_version:
+                self._set_fw_label(self.rim_fw_lbl, fw_version, active=True)
+            else:
+                self._set_fw_label(
+                    self.rim_fw_lbl,
+                    "Requires driver 0.3.0+" if driver_present else "Not available",
+                    active=False,
+                )
         else:
             self.rim_row.set_title("Steering rim not detected")
             self.rim_row.set_subtitle("Check the rim connection — showing configured render.")
             self._set_rim_badge("Requires FFB driver" if not driver_present else "Not detected")
-            self.rim_fw_lbl.set_text("Coming soon")
+            self._set_fw_label(self.rim_fw_lbl, "—", active=False)
 
     def _set_rim_badge(self, text: str) -> None:
         needs_driver = text == "Requires FFB driver"
@@ -657,6 +683,8 @@ class OverviewView(Adw.PreferencesPage):
             pid_hex = f"0x{self.device.product_id:04X}" if self.device else "0x0020"
             self.status_row.set_subtitle(f"Vendor ID: 0x0EB7 | Product ID: {pid_hex} | PC Mode (Red)")
             self.rim_row.set_subtitle(self.current_rim_info["subtitle"])
+            self._set_fw_label(self.base_fw_lbl, "Not available", active=False)
+            self._set_fw_label(self.motor_fw_lbl, "Not available", active=False)
         else:
             self.status_dot.remove_css_class("status-dot-online")
             self.status_dot.add_css_class("status-dot-offline")
@@ -667,6 +695,9 @@ class OverviewView(Adw.PreferencesPage):
             self.status_row.set_title(base_info["name"])
             self.status_row.set_subtitle("Hardware disconnected — connect USB or power on wheelbase")
             self.rim_row.set_subtitle("No steering wheel rim detected")
+            self._set_fw_label(self.base_fw_lbl, "—", active=False)
+            self._set_fw_label(self.motor_fw_lbl, "—", active=False)
+            self._set_fw_label(self.rim_fw_lbl, "—", active=False)
             # Reset live input gauges
             self.update_steering(0.0, 32768)
             self.update_throttle(0.0)
