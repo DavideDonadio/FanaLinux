@@ -6,11 +6,13 @@ Network failures degrade to (None, None); never raises.
 import json
 import os
 import re
+import urllib.parse
 import urllib.request
 
 from fanalinux.core.persistence import load_json_dict, save_json_dict
 
 REPO = "DavideDonadio/fanalinux"
+LATEST_URL = f"https://github.com/{REPO}/releases/latest"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 STATE_PATH = os.path.expanduser("~/.config/fanalinux/update_state.json")
 
@@ -51,10 +53,35 @@ def is_newer(local: str, remote: str) -> bool:
     return b_key > a_key
 
 
+def _tag_from_release_url(url: str) -> str | None:
+    """Extract the tag from a resolved GitHub .../releases/tag/<tag> URL."""
+    marker = "/releases/tag/"
+    if marker not in url:
+        return None
+    tail = url.split(marker, 1)[1].split("?", 1)[0].split("#", 1)[0].strip("/")
+    tag = urllib.parse.unquote(tail)
+    return tag or None
+
+
 def check_latest(timeout: int = 8):
-    """Return (tag, url) of the latest GitHub release, or (None, None)."""
+    """Return (tag, url) of the latest GitHub release, or (None, None).
+
+    Resolves the web redirect at /releases/latest first to avoid GitHub's
+    60 req/hr unauthenticated API rate limit, falling back to the REST API.
+    """
+    headers = {"User-Agent": "fanalinux"}
     try:
-        req = urllib.request.Request(API_URL, headers={"User-Agent": "fanalinux"})
+        req = urllib.request.Request(LATEST_URL, headers=headers, method="HEAD")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            final_url = resp.geturl()
+        tag = _tag_from_release_url(final_url)
+        if tag:
+            return tag, final_url
+    except Exception:
+        pass
+
+    try:
+        req = urllib.request.Request(API_URL, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         tag = data.get("tag_name")
