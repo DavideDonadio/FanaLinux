@@ -64,6 +64,8 @@ class TestDriverSetupFixes(unittest.TestCase):
             self.assertIn("(dkms remove -m hid-fanatec -v 0.2.1 --all || true); (dkms remove -m hid-fanatec -v 0.2.2 --all || true)", root_cmd)
             # Staged install.sh must have version pinned from tree_version (no .git in stage)
             self.assertIn("version=0.3.0", root_cmd)
+            self.assertIn('chmod 755 "$STAGE"', root_cmd)
+            self.assertIn("grep -q ': installed'", root_cmd)
 
     def test_dkms_versions_handles_built_and_original_modules_states(self):
         from fanalinux.core import driver_setup

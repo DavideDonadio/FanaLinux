@@ -277,9 +277,23 @@ def run_install(update: bool = False) -> tuple:
             expected_sha256 = digest.hexdigest()
 
             pin_ver = ""
+            run_sh = "bash install.sh"
+            fix_src_perms = ""
             if tree_version and re.fullmatch(r"[A-Za-z0-9._+-]+", tree_version):
                 pin_ver = (
                     f" && sed -i -E {shlex.quote(f's/^[[:space:]]*version=.*/version={tree_version}/')} install.sh"
+                )
+                # Upstream install.sh ends with an Ubuntu/Debian-only `ls /boot/initrd.img-*`
+                # + `dkms_autoinstaller` line that exits nonzero on Fedora/Arch even after
+                # `dkms install` succeeded. Trust DKMS installed state so we never roll back
+                # a freshly installed driver over distro-specific tail noise.
+                run_sh = (
+                    f"(bash install.sh || dkms status hid-fanatec"
+                    f" | grep -F {shlex.quote(f'hid-fanatec/{tree_version}')}"
+                    f" | grep -q ': installed')"
+                )
+                fix_src_perms = (
+                    f" && (chmod 755 {shlex.quote(f'/usr/src/hid-fanatec-{tree_version}')} 2>/dev/null || true)"
                 )
             install_cmd = (
                 "STAGE=$(mktemp -d /root/.fanalinux-driver-XXXXXX)"
@@ -288,9 +302,11 @@ def run_install(update: bool = False) -> tuple:
                 f" && printf '%s  %s\\n' {shlex.quote(expected_sha256)} \"$STAGE/tree.tar\" | sha256sum -c -"
                 " && tar -xf \"$STAGE/tree.tar\" -C \"$STAGE\""
                 " && rm -f \"$STAGE/tree.tar\""
+                " && chmod 755 \"$STAGE\""
                 " && cd \"$STAGE\""
                 f"{pin_ver}"
-                " && bash install.sh"
+                f" && {run_sh}"
+                f"{fix_src_perms}"
             )
             post = "udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw"
             if removals and old_versions:
