@@ -1,8 +1,6 @@
 """Focused regression tests for the telemetry & dynamic FFB audit fixes."""
 
 import io
-import math
-import os
 import socket
 import struct
 import sys
