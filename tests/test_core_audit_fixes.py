@@ -62,6 +62,23 @@ class TestDriverSetupFixes(unittest.TestCase):
             self.assertIn("tar -xf", root_cmd)
             # Multi-version dkms removals must be independent (|| true per version, chained with ;)
             self.assertIn("(dkms remove -m hid-fanatec -v 0.2.1 --all || true); (dkms remove -m hid-fanatec -v 0.2.2 --all || true)", root_cmd)
+            # Staged install.sh must have version pinned from tree_version (no .git in stage)
+            self.assertIn("version=0.3.0", root_cmd)
+
+    def test_dkms_versions_handles_built_and_original_modules_states(self):
+        from fanalinux.core import driver_setup
+
+        sample = (
+            "hid-fanatec/0.2.3-18-g6e58466, 7.3.6-300.fc45.x86_64, x86_64: built\n"
+            "hid-fanatec/0.3.0, 7.3.6-300.fc45.x86_64, x86_64: installed (Original modules exist)\n"
+        )
+        fake = SimpleNamespace(returncode=0, stdout=sample, stderr="")
+        with patch("subprocess.run", return_value=fake):
+            self.assertEqual(driver_setup._dkms_versions(installed_only=True), ["0.3.0"])
+            self.assertEqual(
+                driver_setup._dkms_versions(installed_only=False),
+                ["0.2.3-18-g6e58466", "0.3.0"],
+            )
 
     def test_dirty_cache_tree_is_refused(self):
         from fanalinux.core import driver_setup

@@ -7,6 +7,7 @@ install.sh verbatim); cloning and checks run as the normal user.
 import hashlib
 import logging
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -52,8 +53,14 @@ def driver_module_present() -> bool:
         return False
 
 
-def _dkms_versions() -> list:
-    """Versions DKMS reports as installed (authoritative over /usr/src)."""
+def _dkms_versions(installed_only: bool = True) -> list:
+    """Versions DKMS reports for hid-fanatec (authoritative over /usr/src).
+
+    When installed_only=True, matches any 'installed...' state (including
+    'installed (Original modules exist)'). When installed_only=False, returns
+    all DKMS states ('added', 'built', 'installed', ...) so pre-install removal
+    clears every entry that would make upstream install.sh abort.
+    """
     try:
         r = subprocess.run(["dkms", "status", "hid-fanatec"],
                            capture_output=True, text=True, timeout=15)
@@ -62,7 +69,7 @@ def _dkms_versions() -> list:
     versions = []
     for line in (r.stdout or "").splitlines():
         head, _, state = line.partition(":")
-        if state.strip() != "installed":
+        if installed_only and not state.strip().startswith("installed"):
             continue
         name, _, ver = head.partition("/")
         ver = ver.split(",")[0].strip()
@@ -225,7 +232,7 @@ def run_install(update: bool = False) -> tuple:
         # "kernel-<ver>" entry; ancient builds fingerprinted "unknown").
         # Raw listdir would try to remove/reinstall those and poison the chain.
         invalidate_installed_version()
-        old_versions = sorted(_dkms_versions())
+        old_versions = sorted(_dkms_versions(installed_only=False))
         # Distro post-transaction hooks (e.g. Fedora's dkms_autoinstaller) may
         # exit nonzero after doing their job. Each removal is isolated with
         # `|| true` and chained with `;` so a noisy hook on one version never
@@ -269,6 +276,11 @@ def run_install(update: bool = False) -> tuple:
                     digest.update(chunk)
             expected_sha256 = digest.hexdigest()
 
+            pin_ver = ""
+            if tree_version and re.fullmatch(r"[A-Za-z0-9._+-]+", tree_version):
+                pin_ver = (
+                    f" && sed -i -E {shlex.quote(f's/^[[:space:]]*version=.*/version={tree_version}/')} install.sh"
+                )
             install_cmd = (
                 "STAGE=$(mktemp -d /root/.fanalinux-driver-XXXXXX)"
                 " && trap 'rm -rf \"$STAGE\"' EXIT"
@@ -277,6 +289,7 @@ def run_install(update: bool = False) -> tuple:
                 " && tar -xf \"$STAGE/tree.tar\" -C \"$STAGE\""
                 " && rm -f \"$STAGE/tree.tar\""
                 " && cd \"$STAGE\""
+                f"{pin_ver}"
                 " && bash install.sh"
             )
             post = "udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw"
