@@ -63,15 +63,17 @@ def _tag_from_release_url(url: str) -> str | None:
     return tag or None
 
 
-def check_latest(timeout: int = 8):
-    """Return (tag, url) of the latest GitHub release, or (None, None).
+def check_github_latest(repo: str, timeout: int = 8):
+    """Return (tag, url) of the latest GitHub release for `owner/repo`, or (None, None).
 
     Resolves the web redirect at /releases/latest first to avoid GitHub's
     60 req/hr unauthenticated API rate limit, falling back to the REST API.
     """
     headers = {"User-Agent": "fanalinux"}
+    latest_url = f"https://github.com/{repo}/releases/latest"
+    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
     try:
-        req = urllib.request.Request(LATEST_URL, headers=headers, method="HEAD")
+        req = urllib.request.Request(latest_url, headers=headers, method="HEAD")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             final_url = resp.geturl()
         tag = _tag_from_release_url(final_url)
@@ -81,7 +83,7 @@ def check_latest(timeout: int = 8):
         pass
 
     try:
-        req = urllib.request.Request(API_URL, headers=headers)
+        req = urllib.request.Request(api_url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         tag = data.get("tag_name")
@@ -91,6 +93,11 @@ def check_latest(timeout: int = 8):
     except Exception:
         pass
     return None, None
+
+
+def check_latest(timeout: int = 8):
+    """Return (tag, url) of the latest FanaLinux GitHub release, or (None, None)."""
+    return check_github_latest(REPO, timeout=timeout)
 
 
 def load_update_state() -> dict:

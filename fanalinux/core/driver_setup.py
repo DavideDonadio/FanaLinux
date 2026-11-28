@@ -118,18 +118,10 @@ def is_upstream_newer(installed: str | None, upstream: str | None) -> bool:
 
 
 def latest_upstream_version(timeout: int = 8) -> str | None:
-    """Latest upstream tag via GitHub API (None on any failure)."""
-    try:
-        import json
-        import urllib.request
-        req = urllib.request.Request(
-            "https://api.github.com/repos/gotzl/hid-fanatecff/releases/latest",
-            headers={"User-Agent": "fanalinux"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            tag = json.load(resp).get("tag_name")
-        return tag.strip() if tag else None
-    except Exception:
-        return None
+    """Latest upstream tag via GitHub redirect/API (None on any failure)."""
+    from fanalinux.core.updates import check_github_latest
+    tag, _url = check_github_latest("gotzl/hid-fanatecff", timeout=timeout)
+    return tag.strip() if tag else None
 
 
 def secure_boot_on() -> bool:

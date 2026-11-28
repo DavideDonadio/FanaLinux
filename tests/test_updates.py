@@ -75,6 +75,19 @@ class TestUpdates(unittest.TestCase):
         with patch("urllib.request.urlopen", side_effect=OSError("offline")):
             self.assertEqual(updates.check_latest(timeout=2), (None, None))
 
+    def test_driver_latest_upstream_version_uses_redirect(self):
+        from fanalinux.core import driver_setup
+        fake_resp = MagicMock()
+        fake_resp.__enter__.return_value = fake_resp
+        fake_resp.geturl.return_value = "https://github.com/gotzl/hid-fanatecff/releases/tag/0.3.0"
+        with patch("urllib.request.urlopen", return_value=fake_resp) as m_open:
+            ver = driver_setup.latest_upstream_version(timeout=2)
+        self.assertEqual(ver, "0.3.0")
+        self.assertEqual(m_open.call_count, 1)
+        req = m_open.call_args[0][0]
+        self.assertEqual(req.full_url, "https://github.com/gotzl/hid-fanatecff/releases/latest")
+        self.assertEqual(req.get_method(), "HEAD")
+
 
 if __name__ == "__main__":
     unittest.main()
