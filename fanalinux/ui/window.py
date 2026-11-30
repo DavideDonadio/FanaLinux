@@ -15,7 +15,7 @@ gi.require_version('Gdk', '4.0')
 from gi.repository import Adw, Gdk, GLib, Gtk
 
 from fanalinux.core.detector import GameDetector
-from fanalinux.core.device import FanatecBase
+from fanalinux.core.device import FanatecBase, read_rim_fw
 from fanalinux.core import driver_setup
 from fanalinux.core.evdev_listener import EvdevListener, query_ff_effects
 from fanalinux.core.pedals import detect_usb_pedals
@@ -314,7 +314,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         # Kernel FFB driver: live effects if wheel present, else module presence
         module_present = driver_setup.driver_module_present()
-        fw_version = self.device.read_rim_fw() if self.device else None
+        fw_version = read_rim_fw() if self.device else None
         self.overview_view.set_rim_detection(getattr(self.device, "rim", None), module_present, fw_version)
         node = self.evdev_listener.device_node if self.evdev_listener else None
         effects = query_ff_effects(node) if is_online else []

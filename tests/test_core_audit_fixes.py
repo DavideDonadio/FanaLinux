@@ -316,9 +316,8 @@ class TestDeviceFixes(unittest.TestCase):
 
     def test_sysfs_scans_continue_past_failing_entries(self):
         from fanalinux.core import device as dev_mod
-        from fanalinux.core.device import FanatecBase
+        from fanalinux.core.device import _read_sysfs_rim_id, read_rim_fw
 
-        dev = FanatecBase()
         with tempfile.TemporaryDirectory() as tmp:
             bad = os.path.join(tmp, "0003:0EB7:183B.0001")
             good = os.path.join(tmp, "0003:0EB7:0020.0002")
@@ -330,8 +329,8 @@ class TestDeviceFixes(unittest.TestCase):
             Path(good, "fw_version_rim").write_text("47\n")
 
             with patch.object(dev_mod.glob, "glob", return_value=[bad, good]):
-                self.assertEqual(dev._read_sysfs_rim_id(), 10)
-                self.assertEqual(dev.read_rim_fw(), "47")
+                self.assertEqual(_read_sysfs_rim_id(), 10)
+                self.assertEqual(read_rim_fw(), "47")
 
 
 class TestPedalsBlockingIOFix(unittest.TestCase):

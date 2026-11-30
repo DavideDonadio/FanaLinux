@@ -57,6 +57,35 @@ class FanatecRim:
             return cls(-1, "Unknown RIM", 0, 0, False)
         return cls(type_id, *rim_spec)
 
+
+def _read_sysfs_rim_id():
+    """Rim ID from the kernel driver sysfs file (no instance state needed)."""
+    for entry in glob.glob("/sys/bus/hid/devices/*:0EB7:*"):
+        try:
+            path = os.path.join(entry, "rim_id")
+            if os.path.exists(path):
+                with open(path) as f:
+                    return int(f.read().strip())
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def read_rim_fw():
+    """Rim firmware from the 0.3.0+ sysfs file; None on older drivers."""
+    for entry in glob.glob("/sys/bus/hid/devices/*:0EB7:*"):
+        try:
+            path = os.path.join(entry, "fw_version_rim")
+            if os.path.exists(path):
+                with open(path) as f:
+                    val = f.read().strip()
+                    if val:
+                        return val
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 class FanatecBase:
     def __init__(self, product_id: int = PID_CSL_DD, vendor_id: int = FANATEC_VENDOR_ID):
         self.vendor_id = vendor_id
@@ -93,45 +122,21 @@ class FanatecBase:
     def refresh_rim(self) -> None:
         """Re-read the rim from sysfs (cheap, no stream steal). Keeps the
         UI honest across rim hot-swap; missing/unparseable -> None."""
-        rim_id = self._read_sysfs_rim_id()
+        rim_id = _read_sysfs_rim_id()
         self.rim = FanatecRim.from_type_id(rim_id) if rim_id is not None else None
-
-    def read_rim_fw(self):
-        """Rim firmware from the 0.3.0+ sysfs file; None on older drivers."""
-        for entry in glob.glob("/sys/bus/hid/devices/*:0EB7:*"):
-            try:
-                path = os.path.join(entry, "fw_version_rim")
-                if os.path.exists(path):
-                    with open(path) as f:
-                        val = f.read().strip()
-                        if val:
-                            return val
-            except (OSError, ValueError):
-                continue
-        return None
 
     def detect_rim(self) -> FanatecRim | None:
         # Primary: kernel driver sysfs (always present, no timing race).
         # Fallback: one-shot hidraw read (driver-less systems, wheel turning).
-        rim_id = self._read_sysfs_rim_id()
+        rim_id = _read_sysfs_rim_id()
         if rim_id is None:
             rim_id = self._read_stream_rim_id()
         if rim_id is None:
             return None
         return FanatecRim.from_type_id(rim_id)
 
-    def _read_sysfs_rim_id(self):
-        for entry in glob.glob("/sys/bus/hid/devices/*:0EB7:*"):
-            try:
-                path = os.path.join(entry, "rim_id")
-                if os.path.exists(path):
-                    with open(path) as f:
-                        return int(f.read().strip())
-            except (OSError, ValueError):
-                continue
-        return None
-
     def _read_stream_rim_id(self):
+        # Instance: needs the open hidraw fd.
         if not self._fd:
             return None
         try:
@@ -167,7 +172,6 @@ class FanatecBase:
                 self.connected = True
                 logger.info(f"Connected to Fanatec on {path}")
                 self.rim = self.detect_rim()
-                self.initialize_hardware()
                 return self.connected
 
         except Exception as e:
@@ -186,8 +190,7 @@ class FanatecBase:
     def disconnect(self):
         """
         Close connection to device node.
-        Note: Callers should ensure telemetry is stopped and best-effort display/LED
-        blanking is performed prior to calling disconnect().
+        Callers should ensure telemetry is stopped and best-effort display/LED blanking is performed prior to calling disconnect().
         """
         # Under the same lock writers hold: no close mid-write, no double-close.
         with self._lock:
@@ -268,12 +271,6 @@ class FanatecBase:
             self.disconnect()
 
         return bytes_written
-
-    def initialize_hardware(self):
-        """Send standard initialization handshake."""
-        payload = [REPORT_ID_LEGACY_CMD] + CMD_INIT
-        self.write_report(payload)
-        time.sleep(0.02)
 
     def set_revleds(self, colors: list[tuple[int, int, int]]):
         """Set the multi-color RevLEDs on the rim (count from detected rim)."""
