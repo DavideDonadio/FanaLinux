@@ -8,6 +8,7 @@
   copyDesktopItems,
   makeDesktopItem,
   xvfb-run,
+  git,
 }:
 
 python3Packages.buildPythonApplication {
@@ -23,7 +24,7 @@ python3Packages.buildPythonApplication {
   pythonRemoveDeps = [ "isimotor-pulse-types" "isimotor-pulse-client" ];
   nativeBuildInputs = [ gobject-introspection wrapGAppsHook4 copyDesktopItems ];
   buildInputs = [ gtk4 libadwaita ];
-  nativeCheckInputs = [ xvfb-run ];
+  nativeCheckInputs = [ xvfb-run git ];
 
   # Use the Python wrapper for both Python dependencies and GTK's runtime paths.
   dontWrapGApps = true;
