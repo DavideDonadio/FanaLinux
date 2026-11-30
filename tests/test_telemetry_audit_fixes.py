@@ -490,5 +490,35 @@ class TestPulseAtomicInstallFix(unittest.TestCase):
                 self.assertEqual(list(Path(tmpdir).iterdir()), [cache_path])
 
 
+class TestRevLedDeduplication(unittest.TestCase):
+    def test_set_revleds_skipped_when_colors_unchanged_and_resets_on_invalidate(self):
+        from fanalinux.core.telemetry.manager import TelemetryManager
+
+        dev = MagicMock()
+        dev.connected = True
+        dev.active_sen = 900
+        mgr = TelemetryManager(dev)
+        mgr.enabled = True
+        mgr.auto_detect_rpm = False
+        mgr.max_rpm = 6500
+        mgr.haptic_engine = MagicMock()
+        mgr.dynamic_ffb_engine = MagicMock()
+
+        # First idle frame sends all-off once; repeated identical frames do not spam HID.
+        mgr._handle_telemetry(rpm=1000, gear=1, speed_kmh=20.0, abs_active=False, tc_active=False)
+        mgr._handle_telemetry(rpm=1050, gear=1, speed_kmh=21.0, abs_active=False, tc_active=False)
+        self.assertEqual(dev.set_revleds.call_count, 1)
+
+        # Higher RPM changes LED pattern -> sends once; identical frame -> skipped.
+        mgr._handle_telemetry(rpm=5000, gear=2, speed_kmh=80.0, abs_active=False, tc_active=False)
+        mgr._handle_telemetry(rpm=5000, gear=2, speed_kmh=80.0, abs_active=False, tc_active=False)
+        self.assertEqual(dev.set_revleds.call_count, 2)
+
+        # Cache invalidation forces re-send on next identical frame.
+        mgr.invalidate_output_caches()
+        mgr._handle_telemetry(rpm=5000, gear=2, speed_kmh=80.0, abs_active=False, tc_active=False)
+        self.assertEqual(dev.set_revleds.call_count, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

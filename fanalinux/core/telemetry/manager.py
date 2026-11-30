@@ -53,6 +53,7 @@ class TelemetryManager:
         self._last_gear = None
         self._last_speed_txt = None
         self._last_flag_state = None
+        self._last_rev_colors = None
         self._limiter_strobe = False
         self._stream_was_alive = False
         self._last_frame_at = 0.0
@@ -68,6 +69,10 @@ class TelemetryManager:
 
     def invalidate_output_caches(self):
         """Forget cached hardware state after emergency stops and reconnects."""
+        self._last_gear = None
+        self._last_speed_txt = None
+        self._last_flag_state = None
+        self._last_rev_colors = None
         try:
             self.dynamic_ffb_engine.invalidate_cache()
         except Exception:
@@ -113,6 +118,7 @@ class TelemetryManager:
         self._last_gear = None
         self._last_speed_txt = None
         self._last_flag_state = None
+        self._last_rev_colors = None
 
         target_type = telemetry_type or self.active_telemetry_type or "ac_udp"
         # Stop previous client whenever type differs to free ports (e.g. 20777)
@@ -132,6 +138,7 @@ class TelemetryManager:
         self._last_gear = None
         self._last_speed_txt = None
         self._last_flag_state = None
+        self._last_rev_colors = None
         # Stop all instantiated clients to prevent socket leaks / port conflicts
         for client in self._clients.values():
             try:
@@ -237,7 +244,10 @@ class TelemetryManager:
         else:
             active_colors = [(0, 0, 0)] * 9
 
-        self.device.set_revleds(active_colors)
+        rev_colors = tuple(active_colors)
+        if rev_colors != getattr(self, "_last_rev_colors", None):
+            self._last_rev_colors = rev_colors
+            self.device.set_revleds(active_colors)
 
         # 3. Handle Flag LEDs on ABS / TC alerts with state tracking and black turn-off
         flag_state = "ABS" if abs_active else ("TC" if tc_active else "OFF")
