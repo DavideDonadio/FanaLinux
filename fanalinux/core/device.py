@@ -172,6 +172,12 @@ class FanatecBase:
                 self.connected = True
                 logger.info(f"Connected to Fanatec on {path}")
                 self.rim = self.detect_rim()
+                # Channel probe: a failed write (mocked or real) may drop the
+                # connection, so report the post-write state, not the open.
+                try:
+                    self.write_report([REPORT_ID_LEGACY_CMD] + CMD_INIT)
+                except Exception:
+                    pass
                 return self.connected
 
         except Exception as e:
