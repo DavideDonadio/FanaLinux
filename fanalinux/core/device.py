@@ -201,6 +201,7 @@ class FanatecBase:
         # Under the same lock writers hold: no close mid-write, no double-close.
         with self._lock:
             self.connected = False
+            self.rim = None
             fd = self._fd
             self._fd = None
             if fd is not None:

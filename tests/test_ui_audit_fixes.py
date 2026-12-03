@@ -93,6 +93,29 @@ class TestOverviewAndWindowFixes(unittest.TestCase):
         self.assertEqual(view.motor_fw_lbl.get_text(), "—")
         self.assertEqual(view.rim_fw_lbl.get_text(), "—")
 
+    def test_disconnect_clears_stale_rim_and_firmware_hint(self):
+        from fanalinux.core.device import FanatecBase, FanatecRim
+        from fanalinux.ui.window import MainWindow
+
+        base = FanatecBase()
+        base.connected = True
+        base.rim = FanatecRim(type_id=0x16, name="ClubSport Steering Wheel F1 Esports V2")
+        base.disconnect()
+        self.assertIsNone(base.rim)
+
+        win = MainWindow()
+        try:
+            win.device.rim = FanatecRim(type_id=0x16, name="ClubSport Steering Wheel F1 Esports V2")
+            with patch.object(win.device, "check_connection", return_value=False), \
+                    patch("fanalinux.ui.window.detect_usb_pedals", return_value=None), \
+                    patch("fanalinux.ui.window.driver_setup.driver_module_present", return_value=True), \
+                    patch("fanalinux.ui.window.read_rim_fw", return_value=None):
+                win._check_hardware_connection()
+            self.assertEqual(win.overview_view.rim_badge.get_text(), "Not detected")
+            self.assertEqual(win.overview_view.rim_fw_lbl.get_text(), "—")
+        finally:
+            win._on_close(None)
+
     def test_window_wires_overview_toast_and_removes_timers_on_close(self):
         from fanalinux.ui.window import MainWindow
 

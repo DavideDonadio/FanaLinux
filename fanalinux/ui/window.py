@@ -314,8 +314,9 @@ class MainWindow(Adw.ApplicationWindow):
 
         # Kernel FFB driver: live effects if wheel present, else module presence
         module_present = driver_setup.driver_module_present()
-        fw_version = read_rim_fw() if self.device else None
-        self.overview_view.set_rim_detection(getattr(self.device, "rim", None), module_present, fw_version)
+        rim = getattr(self.device, "rim", None) if is_online else None
+        fw_version = read_rim_fw() if (self.device and is_online) else None
+        self.overview_view.set_rim_detection(rim, module_present, fw_version)
         node = self.evdev_listener.device_node if self.evdev_listener else None
         effects = query_ff_effects(node) if is_online else []
         if is_online and not effects and self.evdev_listener:
