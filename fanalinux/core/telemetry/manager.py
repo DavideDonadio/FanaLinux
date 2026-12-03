@@ -191,7 +191,7 @@ class TelemetryManager:
     def set_car_name(self, car_name: str):
         """Reset peak RPM tracking when switching cars so auto-learn adapts cleanly."""
         self.peak_rpm_seen = 0
-        if self.auto_detect_rpm:
+        if getattr(self, "auto_detect_rpm", True):
             self.max_rpm = 6500
 
     def _handle_telemetry(self, rpm: int, gear: int, speed_kmh: float, abs_active: bool, tc_active: bool,

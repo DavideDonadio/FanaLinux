@@ -235,14 +235,14 @@ class TestGameSwitchTelemetry(unittest.TestCase):
             sr.return_value.stdout = ""
             self.assertEqual(driver_setup._dkms_versions(), [])
 
-    def test_car_heuristics_seed_redline(self):
-        """Car class seeds the redline; guarded learning refines it upward."""
+    def test_car_switch_resets_redline_for_autolearn(self):
+        """Switching cars resets peak RPM and neutral baseline for auto-learn."""
         from fanalinux.core.telemetry.manager import TelemetryManager
         mgr = TelemetryManager.__new__(TelemetryManager)
         mgr.peak_rpm_seen = 9999
-        mgr.max_rpm = 6500
+        mgr.max_rpm = 12000
         mgr.set_car_name("ks_ferrari_sf15t")
-        self.assertEqual(mgr.max_rpm, 13500)
+        self.assertEqual(mgr.max_rpm, 6500)
         self.assertEqual(mgr.peak_rpm_seen, 0)
         mgr.set_car_name("someUnknownCar")
         self.assertEqual(mgr.max_rpm, 6500)
