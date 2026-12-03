@@ -5,11 +5,13 @@ Includes Adaptive Peak RPM Auto-Calibration and Car Database.
 
 import logging
 import math
+import os
 import time
 from typing import Any
 
 from fanalinux.core.dynamic_ffb_engine import DynamicFFBEngine
 from fanalinux.core.haptics import HapticEngine
+from fanalinux.core.persistence import load_json_dict, save_json_dict
 from fanalinux.core.telemetry.ac import AssettoCorsaTelemetry
 from fanalinux.core.telemetry.acc_broadcast import ACCBroadcastTelemetry
 from fanalinux.core.telemetry.ams2 import AMS2Telemetry
@@ -21,6 +23,8 @@ from fanalinux.core.telemetry.pulse import PulseTelemetry
 from fanalinux.core.telemetry.scs import SCSTelemetry
 
 logger = logging.getLogger("fanalinux.telemetry.manager")
+
+LEDS_SETTINGS_PATH = os.path.expanduser("~/.config/fanalinux/leds.json")
 
 TELEMETRY_FACTORIES = {
     "ac_udp": AssettoCorsaTelemetry,
@@ -43,6 +47,9 @@ class TelemetryManager:
         self.max_rpm = 6500         # Sane baseline (adaptive tracking will refine)
         self.peak_rpm_seen = 0
         self.auto_detect_rpm = True
+        self.rev_start_pct = 55
+        self.rev_end_pct = 96
+        self._load_led_settings()
 
         self._clients: dict[str, Any] = {}
         self.active_telemetry_type = "ac_udp"
@@ -152,21 +159,39 @@ class TelemetryManager:
             self.device.set_flagleds([(0, 0, 0)] * 6)
             self.device.clear_display()
 
+    def _load_led_settings(self):
+        data = load_json_dict(LEDS_SETTINGS_PATH)
+        if not data:
+            return
+        try:
+            start = int(data.get("rev_start_pct", 55))
+            end = int(data.get("rev_end_pct", 96))
+        except (TypeError, ValueError):
+            return
+        self.rev_start_pct, self.rev_end_pct = self._clamp_rev_range(start, end)
+
+    @staticmethod
+    def _clamp_rev_range(start_pct: int, end_pct: int) -> tuple[int, int]:
+        start = max(0, min(90, int(start_pct)))
+        end = max(50, min(100, int(end_pct)))
+        if end < start + 5:
+            end = min(100, start + 5)
+            start = max(0, end - 5)
+        return start, end
+
+    def set_rev_range(self, start_pct: int, end_pct: int):
+        """Update and persist the RevLED bottom/top percentage window."""
+        self.rev_start_pct, self.rev_end_pct = self._clamp_rev_range(start_pct, end_pct)
+        self._last_rev_colors = None
+        save_json_dict(LEDS_SETTINGS_PATH, {
+            "rev_start_pct": self.rev_start_pct,
+            "rev_end_pct": self.rev_end_pct,
+        })
+
     def set_car_name(self, car_name: str):
-        """Seed the redline from the car class; live learning refines it.
-        Deliberately no per-car database: the shipped one held unverified
-        values (e.g. wrong-high entries, which learning can never correct
-        downward), so heuristics + guarded learning + manual entry win."""
-        cleaned = car_name.lower().strip()
+        """Reset peak RPM tracking when switching cars so auto-learn adapts cleanly."""
         self.peak_rpm_seen = 0
-        # Heuristics for common car classes
-        if "formula4" in cleaned or "f4" in cleaned or "tatuus" in cleaned:
-            self.max_rpm = 6500
-        elif "gt3" in cleaned or "gt4" in cleaned:
-            self.max_rpm = 7500
-        elif "formula" in cleaned or "f1" in cleaned:
-            self.max_rpm = 13500
-        else:
+        if self.auto_detect_rpm:
             self.max_rpm = 6500
 
     def _handle_telemetry(self, rpm: int, gear: int, speed_kmh: float, abs_active: bool, tc_active: bool,
@@ -211,19 +236,25 @@ class TelemetryManager:
                 self.device.set_display_text(speed_txt)
 
         # 2. Update 9 RevLEDs
-        # Scale: rev lights start at 55% of redline and reach full at 96%.
-        # Prefer protocol-reported max_rpm (e.g. SCS trucks ~2000-2500 RPM, F1 13500 RPM)
-        # without clamping low-rev vehicles up to 3000 RPM.
-        client = getattr(self, "active_client", None)
-        client_max_rpm = getattr(client, "max_rpm", 0) if client is not None else 0
-        client_default_max = getattr(client, "default_max_rpm", None) if client is not None else None
-        if client_max_rpm and client_max_rpm > 0 and client_max_rpm != client_default_max:
-            effective_max = max(500, int(client_max_rpm))
-        elif client_max_rpm and 500 <= client_max_rpm < 3000:
-            effective_max = int(client_max_rpm)
+        # Scale: rev lights start at rev_start_pct and strobe at rev_end_pct.
+        # When Auto-Detect is enabled, prefer protocol-reported max_rpm
+        # (e.g. SCS trucks ~2000-2500 RPM, F1 13500 RPM) without clamping
+        # low-rev vehicles up to 3000 RPM. Manual override always wins.
+        if not self.auto_detect_rpm:
+            effective_max = max(500, int(self.max_rpm))
         else:
-            effective_max = max(3000, self.max_rpm)
+            client = getattr(self, "active_client", None)
+            client_max_rpm = getattr(client, "max_rpm", 0) if client is not None else 0
+            client_default_max = getattr(client, "default_max_rpm", None) if client is not None else None
+            if client_max_rpm and client_max_rpm > 0 and client_max_rpm != client_default_max:
+                effective_max = max(500, int(client_max_rpm))
+            elif client_max_rpm and 500 <= client_max_rpm < 3000:
+                effective_max = int(client_max_rpm)
+            else:
+                effective_max = max(3000, self.max_rpm)
         pct = max(0.0, min(1.0, rpm / effective_max))
+        start_ratio = getattr(self, "rev_start_pct", 55) / 100.0
+        end_ratio = max(start_ratio + 0.05, getattr(self, "rev_end_pct", 96) / 100.0)
         
         # Shift spectrum: Green (LED 1..3), Yellow (4..6), Red (7..8), Blue (9)
         colors = [
@@ -232,13 +263,13 @@ class TelemetryManager:
             (255, 0, 0), (255, 0, 0), (0, 0, 255)
         ]
 
-        if pct >= 0.96:
+        if pct >= end_ratio:
             # Shift limit reached: Strobe all blue/white
             self._limiter_strobe = not self._limiter_strobe
             active_colors = [(0, 150, 255)] * 9 if self._limiter_strobe else [(0, 0, 0)] * 9
-        elif pct >= 0.55:
-            # Map 55%..96% range linearly across the 9 LEDs
-            active_count = int(((pct - 0.55) / 0.41) * 9)
+        elif pct >= start_ratio:
+            # Map start_ratio..end_ratio linearly across the 9 LEDs
+            active_count = int(((pct - start_ratio) / (end_ratio - start_ratio)) * 9)
             active_count = max(1, min(9, active_count))
             active_colors = colors[:active_count] + [(0, 0, 0)] * (9 - active_count)
         else:

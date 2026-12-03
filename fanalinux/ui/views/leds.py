@@ -91,6 +91,64 @@ class LedsView(Adw.PreferencesPage):
         redline_row.add_suffix(redline_box)
         telem_group.add(redline_row)
 
+        range_row = Adw.ActionRow()
+        range_row.set_title("RevLED RPM Range (%)")
+        range_row.set_subtitle("Bottom % where LEDs begin lighting and top % where shift strobe triggers")
+
+        range_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        range_box.set_valign(Gtk.Align.CENTER)
+
+        start_lbl = Gtk.Label(label="Bottom")
+        start_lbl.add_css_class("dim-label")
+        start_adj = Gtk.Adjustment(
+            value=getattr(self.telemetry_mgr, "rev_start_pct", 55),
+            lower=0, upper=90, step_increment=1, page_increment=5,
+        )
+        self.rev_start_spin = Gtk.SpinButton(adjustment=start_adj, climb_rate=1, digits=0)
+        self.rev_start_spin.set_valign(Gtk.Align.CENTER)
+        self.rev_start_spin.set_numeric(True)
+        self.rev_start_spin.set_size_request(95, 38)
+        self.rev_start_spin.add_css_class("val-badge")
+
+        end_lbl = Gtk.Label(label="Top")
+        end_lbl.add_css_class("dim-label")
+        end_adj = Gtk.Adjustment(
+            value=getattr(self.telemetry_mgr, "rev_end_pct", 96),
+            lower=50, upper=100, step_increment=1, page_increment=5,
+        )
+        self.rev_end_spin = Gtk.SpinButton(adjustment=end_adj, climb_rate=1, digits=0)
+        self.rev_end_spin.set_valign(Gtk.Align.CENTER)
+        self.rev_end_spin.set_numeric(True)
+        self.rev_end_spin.set_size_request(95, 38)
+        self.rev_end_spin.add_css_class("val-badge")
+
+        self._syncing_rev_range = False
+
+        def _on_rev_range_changed(_spin):
+            if self._syncing_rev_range:
+                return
+            start = int(self.rev_start_spin.get_value())
+            end = int(self.rev_end_spin.get_value())
+            self.telemetry_mgr.set_rev_range(start, end)
+            if (self.telemetry_mgr.rev_start_pct != start
+                    or self.telemetry_mgr.rev_end_pct != end):
+                self._syncing_rev_range = True
+                try:
+                    self.rev_start_spin.set_value(self.telemetry_mgr.rev_start_pct)
+                    self.rev_end_spin.set_value(self.telemetry_mgr.rev_end_pct)
+                finally:
+                    self._syncing_rev_range = False
+
+        self.rev_start_spin.connect("value-changed", _on_rev_range_changed)
+        self.rev_end_spin.connect("value-changed", _on_rev_range_changed)
+
+        range_box.append(start_lbl)
+        range_box.append(self.rev_start_spin)
+        range_box.append(end_lbl)
+        range_box.append(self.rev_end_spin)
+        range_row.add_suffix(range_box)
+        telem_group.add(range_row)
+
         sim_row = Adw.ActionRow()
         sim_row.set_title("Simulate AC Race Lap (Demo Mode)")
         sim_row.set_subtitle("Runs a realistic 12-second acceleration, shifting, and braking sequence without needing pedals")
@@ -255,6 +313,16 @@ class LedsView(Adw.PreferencesPage):
             was_enabled = self.telemetry_mgr.enabled
             self.telemetry_mgr.enabled = True
             redline = float(getattr(self.telemetry_mgr, "max_rpm", 9000))
+            start_ratio = getattr(self.telemetry_mgr, "rev_start_pct", 55) / 100.0
+            end_ratio = max(start_ratio + 0.05, getattr(self.telemetry_mgr, "rev_end_pct", 96) / 100.0)
+
+            def _preview_dots(rpm_val: int) -> int:
+                pct = rpm_val / redline
+                if pct >= end_ratio:
+                    return 9
+                if pct >= start_ratio:
+                    return max(1, min(9, int(((pct - start_ratio) / (end_ratio - start_ratio)) * 9)))
+                return 0
 
             try:
                 # 1. Idle in Neutral
@@ -264,30 +332,24 @@ class LedsView(Adw.PreferencesPage):
 
                 # 2. Acceleration Gear 1
                 for r in range(2500, int(redline * 0.99), 160):
-                    pct = r / redline
-                    dots = max(0, min(9, int(((pct - 0.65) / 0.33) * 9))) if pct >= 0.65 else 0
                     self.telemetry_mgr._handle_telemetry(rpm=r, gear=1, speed_kmh=r * 0.012, abs_active=False, tc_active=False)
-                    GLib.idle_add(self._set_gui_dots, dots)
+                    GLib.idle_add(self._set_gui_dots, _preview_dots(r))
                     time.sleep(0.04)
 
                 time.sleep(0.25)
 
                 # 3. Acceleration Gear 2
                 for r in range(int(redline * 0.7), int(redline * 0.99), 170):
-                    pct = r / redline
-                    dots = max(0, min(9, int(((pct - 0.65) / 0.33) * 9))) if pct >= 0.65 else 0
                     self.telemetry_mgr._handle_telemetry(rpm=r, gear=2, speed_kmh=r * 0.018, abs_active=False, tc_active=False)
-                    GLib.idle_add(self._set_gui_dots, dots)
+                    GLib.idle_add(self._set_gui_dots, _preview_dots(r))
                     time.sleep(0.04)
 
                 time.sleep(0.25)
 
                 # 4. Acceleration Gear 3
                 for r in range(int(redline * 0.72), int(redline * 0.99), 170):
-                    pct = r / redline
-                    dots = max(0, min(9, int(((pct - 0.65) / 0.33) * 9))) if pct >= 0.65 else 0
                     self.telemetry_mgr._handle_telemetry(rpm=r, gear=3, speed_kmh=r * 0.024, abs_active=False, tc_active=False)
-                    GLib.idle_add(self._set_gui_dots, dots)
+                    GLib.idle_add(self._set_gui_dots, _preview_dots(r))
                     time.sleep(0.04)
 
                 # 5. Heavy Braking into Hairpin (ABS Yellow Flag Trigger)

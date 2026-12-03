@@ -519,6 +519,48 @@ class TestRevLedDeduplication(unittest.TestCase):
         mgr._handle_telemetry(rpm=5000, gear=2, speed_kmh=80.0, abs_active=False, tc_active=False)
         self.assertEqual(dev.set_revleds.call_count, 3)
 
+    def test_custom_rev_range_and_no_car_name_hardcoding(self):
+        from fanalinux.core.telemetry import manager as mgr_mod
+        from fanalinux.core.telemetry.manager import TelemetryManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = str(Path(tmp) / "leds.json")
+            with patch.object(mgr_mod, "LEDS_SETTINGS_PATH", cfg):
+                dev = MagicMock()
+                dev.connected = True
+                dev.active_sen = 900
+                mgr = TelemetryManager(dev)
+                mgr.enabled = True
+                mgr.haptic_engine = MagicMock()
+                mgr.dynamic_ffb_engine = MagicMock()
+
+                # Car name string matching must not seed 13500; stays at neutral baseline for auto-learn.
+                mgr.set_car_name("rss_formula_hybrid_2024")
+                self.assertEqual(mgr.max_rpm, 6500)
+                self.assertEqual(mgr.peak_rpm_seen, 0)
+
+                # Custom bottom/top range persists and controls LED activation & strobe.
+                mgr.set_rev_range(20, 99)
+                mgr.auto_detect_rpm = False
+                mgr.max_rpm = 10000
+                # Even if protocol reports a different max_rpm, manual redline wins.
+                mgr.active_client.max_rpm = 15000
+                mgr.active_client.default_max_rpm = 6500
+
+                # 2500 / 10000 = 25% (>= 20% bottom) -> at least 1 LED lit (would be 0 under old 55%)
+                mgr._handle_telemetry(rpm=2500, gear=1, speed_kmh=40.0, abs_active=False, tc_active=False)
+                colors_25 = dev.set_revleds.call_args[0][0]
+                self.assertTrue(any(c != (0, 0, 0) for c in colors_25))
+
+                # 9700 / 10000 = 97% (< 99% top) -> solid rev bar, NOT blue strobe
+                mgr._handle_telemetry(rpm=9700, gear=3, speed_kmh=180.0, abs_active=False, tc_active=False)
+                colors_97 = dev.set_revleds.call_args[0][0]
+                self.assertNotEqual(colors_97, [(0, 150, 255)] * 9)
+
+                # Reload from disk preserves persisted range
+                mgr2 = TelemetryManager(dev)
+                self.assertEqual((mgr2.rev_start_pct, mgr2.rev_end_pct), (20, 99))
+
 
 if __name__ == "__main__":
     unittest.main()
