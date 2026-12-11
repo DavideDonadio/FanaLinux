@@ -592,9 +592,11 @@ class TestRevLedDeduplication(unittest.TestCase):
         mgr._handle_telemetry(rpm=14000, gear=0, speed_kmh=0.0, abs_active=False, tc_active=False)
         self.assertEqual(mgr.max_rpm, 11500)
 
-        # Even if max_rpm were too high, AC engine_limiter=True self-corrects it and strobes
+        # Even if max_rpm were too high, AC engine_limiter=True in the SAME gear self-corrects it and strobes
         mgr.max_rpm = 15000
         mgr.peak_rpm_seen = 15000
+        mgr._prev_gear_for_rpm = 3
+        mgr._prev_rpm = 11750
         mgr._limiter_strobe = False
         mgr._handle_telemetry(
             rpm=11800, gear=3, speed_kmh=200.0, abs_active=False, tc_active=False,
@@ -602,6 +604,14 @@ class TestRevLedDeduplication(unittest.TestCase):
         )
         self.assertEqual(mgr.max_rpm, 11800)
         self.assertEqual(dev.set_revleds.call_args[0][0], [(0, 150, 255)] * 9)
+
+        # Upshift ignition cut (gear 3 -> 4, RPM dropping, engine_limiter=True) must NOT strobe or clobber max_rpm
+        mgr._handle_telemetry(
+            rpm=8500, gear=4, speed_kmh=202.0, abs_active=False, tc_active=False,
+            engine_limiter=True,
+        )
+        self.assertEqual(mgr.max_rpm, 11800)
+        self.assertNotEqual(dev.set_revleds.call_args[0][0], [(0, 150, 255)] * 9)
 
     def test_ac_utf16_car_name_ui_car_json_and_pit_limiter_ignored(self):
         from fanalinux.core.telemetry.ac import (

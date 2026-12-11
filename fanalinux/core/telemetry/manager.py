@@ -226,7 +226,11 @@ class TelemetryManager:
             now = time.monotonic()
             dt = max(0.001, now - getattr(self, "_last_rpm_at", now))
             self._last_rpm_at = now
-            if engine_limiter and gear > 0 and rpm > 2000:
+            # Only treat engine_limiter as a real rev-limiter when holding the
+            # same forward gear (sequential upshift ignition-cuts also assert
+            # isEngineLimiterOn while RPM is dropping into the next gear).
+            same_gear = (prev_gear is None or gear == prev_gear)
+            if engine_limiter and same_gear and gear > 0 and rpm > 2000 and (prev_rpm is None or rpm >= prev_rpm - 100):
                 self.peak_rpm_seen = rpm
                 self.max_rpm = rpm
             elif gear > 0 and (prev_gear is None or gear >= prev_gear):
@@ -278,7 +282,7 @@ class TelemetryManager:
             (255, 0, 0), (255, 0, 0), (0, 0, 255)
         ]
 
-        if engine_limiter or pct >= end_ratio:
+        if pct >= end_ratio:
             # Shift limit reached: Strobe all blue/white
             self._limiter_strobe = not self._limiter_strobe
             active_colors = [(0, 150, 255)] * 9 if self._limiter_strobe else [(0, 0, 0)] * 9
