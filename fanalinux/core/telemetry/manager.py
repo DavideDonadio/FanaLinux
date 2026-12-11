@@ -208,18 +208,21 @@ class TelemetryManager:
 
         self._last_frame_at = time.monotonic()
 
-        # Adaptive Peak Tracking: learn the car's actual rev ceiling live.
-        # - Ignore downshift money-shifts (gear < prev_gear) and neutral/reverse
-        #   so a brief over-rev spike can never poison max_rpm permanently.
-        # - Check climb rate against prev_rpm (not peak_rpm_seen) so fast 1st-gear
-        #   pulls don't stall learning.
-        # - When the sim reports engine_limiter=True (e.g. AC isEngineLimiterOn),
-        #   lock max_rpm directly to the limiter RPM (even downward).
+        client = getattr(self, "active_client", None)
+        client_max_rpm = getattr(client, "max_rpm", 0) if client is not None else 0
+        client_default_max = getattr(client, "default_max_rpm", None) if client is not None else None
+        has_authoritative_max = bool(
+            (client_max_rpm and client_max_rpm > 0 and client_max_rpm != client_default_max)
+            or (client_max_rpm and 500 <= client_max_rpm < 3000)
+        )
+
+        # Adaptive Peak Tracking: fallback only when the sim/car doesn't report
+        # an authoritative max_rpm (e.g. AC car without ui_car.json, BeamNG, DiRT).
         prev_rpm = getattr(self, "_prev_rpm", None)
         prev_gear = getattr(self, "_prev_gear_for_rpm", None)
         self._prev_rpm = rpm
         self._prev_gear_for_rpm = gear
-        if self.auto_detect_rpm:
+        if self.auto_detect_rpm and not has_authoritative_max:
             now = time.monotonic()
             dt = max(0.001, now - getattr(self, "_last_rpm_at", now))
             self._last_rpm_at = now

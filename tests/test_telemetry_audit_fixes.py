@@ -603,6 +603,34 @@ class TestRevLedDeduplication(unittest.TestCase):
         self.assertEqual(mgr.max_rpm, 11800)
         self.assertEqual(dev.set_revleds.call_args[0][0], [(0, 150, 255)] * 9)
 
+    def test_ac_utf16_car_name_ui_car_json_and_pit_limiter_ignored(self):
+        from fanalinux.core.telemetry.ac import (
+            decode_ac_handshake_car,
+            lookup_ac_car_max_rpm,
+            parse_ac_packet,
+        )
+
+        # Full UTF-16LE car name (>25 chars) must not truncate
+        name = "rss_formula_rss_supreme_25"
+        hs = name.encode("utf-16-le").ljust(100, b"\x00") + b"\x00" * 100
+        self.assertEqual(decode_ac_handshake_car(hs), name)
+
+        # Pit limiter (isInPit=1, isEngineLimiterOn=1) must NOT set engine_limiter
+        buf = bytearray(328)
+        buf[0] = ord('a')
+        buf[24] = 1  # isInPit
+        buf[25] = 1  # isEngineLimiterOn (pit limiter)
+        self.assertFalse(parse_ac_packet(bytes(buf))["engine_limiter"])
+
+        # lookup_ac_car_max_rpm reads exact max RPM from ui_car.json
+        with tempfile.TemporaryDirectory() as tmp:
+            ui_dir = Path(tmp) / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / name / "ui"
+            ui_dir.mkdir(parents=True)
+            (ui_dir / "ui_car.json").write_text(
+                '{"name": "Formula RSS Supreme 25", "torqueCurve": [[4000, 300], [10500, 299]]}'
+            )
+            self.assertEqual(lookup_ac_car_max_rpm(name, library_roots=[Path(tmp)]), 10500)
+
 
 if __name__ == "__main__":
     unittest.main()

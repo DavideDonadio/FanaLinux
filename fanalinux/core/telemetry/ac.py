@@ -5,15 +5,79 @@ Connects directly to Assetto Corsa's native UDP remote telemetry server (port 99
 to stream RPM, gear, speed, ABS, and TC events in real time.
 """
 
+import json
 import logging
+import re
 import select
 import socket
 import struct
 from collections.abc import Callable
+from pathlib import Path
 
 from fanalinux.core.telemetry.base import BaseTelemetryClient
 
 logger = logging.getLogger("fanalinux.telemetry.ac")
+
+
+def _steam_library_roots() -> list[Path]:
+    """Find Steam library roots from libraryfolders.vdf (plus default paths)."""
+    roots: list[Path] = []
+    candidates = [
+        Path.home() / ".local" / "share" / "Steam",
+        Path.home() / ".steam" / "steam",
+        Path.home() / ".steam" / "debian-installation",
+        Path.home() / ".var" / "app" / "com.valvesoftware.Steam" / "data" / "Steam",
+    ]
+    for base in candidates:
+        if base.is_dir() and base not in roots:
+            roots.append(base)
+        vdf = base / "steamapps" / "libraryfolders.vdf"
+        if vdf.is_file():
+            try:
+                text = vdf.read_text(encoding="utf-8", errors="ignore")
+                for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+                    p = Path(m.group(1).replace("\\\\", "\\"))
+                    if p.is_dir() and p not in roots:
+                        roots.append(p)
+            except OSError:
+                pass
+    return roots
+
+
+def lookup_ac_car_max_rpm(car_name: str, library_roots: list[Path] | None = None) -> int | None:
+    """Read the car's exact redline RPM from Assetto Corsa's ui_car.json torque/power curve."""
+    if not car_name or "/" in car_name or "\\" in car_name or ".." in car_name:
+        return None
+    roots = library_roots if library_roots is not None else _steam_library_roots()
+    for root in roots:
+        ui_json = root / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / car_name / "ui" / "ui_car.json"
+        if not ui_json.is_file():
+            continue
+        try:
+            data = json.loads(ui_json.read_text(encoding="utf-8", errors="ignore"), strict=False)
+            curve = data.get("torqueCurve") or data.get("powerCurve") or []
+            rpms = [float(pair[0]) for pair in curve if isinstance(pair, (list, tuple)) and len(pair) >= 2]
+            if rpms:
+                peak = int(round(max(rpms)))
+                if 1000 <= peak <= 25000:
+                    return peak
+        except Exception as e:
+            logger.debug(f"Could not read AC ui_car.json for {car_name}: {e}")
+    return None
+
+
+def decode_ac_handshake_car(resp: bytes) -> str:
+    """Decode carName (wchar_t[50] = 100 bytes UTF-16LE) from AC handshake response."""
+    if len(resp) < 2:
+        return ""
+    raw = resp[:100]
+    if len(raw) % 2 == 1:
+        raw = raw[:-1]
+    try:
+        name = raw.decode("utf-16-le", errors="ignore").split("\x00", 1)[0].strip()
+    except Exception:
+        name = ""
+    return name
 
 
 def parse_ac_packet(data: bytes) -> dict | None:
@@ -26,7 +90,9 @@ def parse_ac_packet(data: bytes) -> dict | None:
             "speed_kmh": float(struct.unpack("<f", data[8:12])[0]),
             "abs_active": bool(data[21]),
             "tc_active": bool(data[22]),
-            "engine_limiter": bool(data[25]),
+            # Ignore isEngineLimiterOn (byte 25) while isInPit (byte 24) is set,
+            # because AC's pit-lane speed limiter also asserts byte 25.
+            "engine_limiter": bool(data[25]) and not bool(data[24]),
             "rpm": int(struct.unpack("<f", data[68:72])[0]),
             # Gear: 0 = R, 1 = N, 2 = 1st, 3 = 2nd...
             "gear": int.from_bytes(data[76:80], byteorder="little") - 1,
@@ -100,10 +166,15 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
                     if r:
                         resp = self._sock.recv(2048)
                         if len(resp) >= 50:
-                            car_str = resp[:50].decode('utf-8', errors='ignore').strip('\x00').replace('\x00', '')
+                            car_str = decode_ac_handshake_car(resp)
                             if car_str:
                                 self.car_name = car_str
-                                logger.info(f"Connected to Assetto Corsa session: Car={self.car_name}")
+                                car_max = lookup_ac_car_max_rpm(car_str)
+                                self.max_rpm = car_max if car_max else self.default_max_rpm
+                                logger.info(
+                                    f"Connected to Assetto Corsa session: Car={self.car_name}"
+                                    + (f" (max_rpm={car_max})" if car_max else "")
+                                )
                                 if self.on_car_detected:
                                     self.on_car_detected(self.car_name)
                         self._send_command(self.SUBSCRIBE_UPDATE)
