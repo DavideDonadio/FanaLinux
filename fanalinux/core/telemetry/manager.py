@@ -216,13 +216,15 @@ class TelemetryManager:
             or (client_max_rpm and 500 <= client_max_rpm < 3000)
         )
 
-        # Adaptive Peak Tracking: fallback only when the sim/car doesn't report
-        # an authoritative max_rpm (e.g. AC car without ui_car.json, BeamNG, DiRT).
+        # Adaptive Peak Tracking: learns the car's actual rev ceiling live,
+        # and also expands upward if a car's real limiter exceeds its seeded
+        # ui_car.json / protocol max_rpm (e.g. torqueCurve rounded down to 10500
+        # while the car actually revs to 11200 in top gears).
         prev_rpm = getattr(self, "_prev_rpm", None)
         prev_gear = getattr(self, "_prev_gear_for_rpm", None)
         self._prev_rpm = rpm
         self._prev_gear_for_rpm = gear
-        if self.auto_detect_rpm and not has_authoritative_max:
+        if self.auto_detect_rpm:
             now = time.monotonic()
             dt = max(0.001, now - getattr(self, "_last_rpm_at", now))
             self._last_rpm_at = now
@@ -230,7 +232,8 @@ class TelemetryManager:
             # same forward gear (sequential upshift ignition-cuts also assert
             # isEngineLimiterOn while RPM is dropping into the next gear).
             same_gear = (prev_gear is None or gear == prev_gear)
-            if engine_limiter and same_gear and gear > 0 and rpm > 2000 and (prev_rpm is None or rpm >= prev_rpm - 100):
+            if (not has_authoritative_max and engine_limiter and same_gear
+                    and gear > 0 and rpm > 2000 and (prev_rpm is None or rpm >= prev_rpm - 100)):
                 self.peak_rpm_seen = rpm
                 self.max_rpm = rpm
             elif gear > 0 and (prev_gear is None or gear >= prev_gear):
@@ -238,7 +241,7 @@ class TelemetryManager:
                 climb_ok = (prev_rpm is None) or (rpm - prev_rpm <= allowed_jump)
                 if rpm > self.peak_rpm_seen and climb_ok:
                     self.peak_rpm_seen = rpm
-                    if self.peak_rpm_seen > 4000:
+                    if self.peak_rpm_seen > 4000 and not has_authoritative_max:
                         self.max_rpm = self.peak_rpm_seen
 
         # 1. Update OLED Display
@@ -265,13 +268,10 @@ class TelemetryManager:
         if not self.auto_detect_rpm:
             effective_max = max(500, int(self.max_rpm))
         else:
-            client = getattr(self, "active_client", None)
-            client_max_rpm = getattr(client, "max_rpm", 0) if client is not None else 0
-            client_default_max = getattr(client, "default_max_rpm", None) if client is not None else None
             if client_max_rpm and client_max_rpm > 0 and client_max_rpm != client_default_max:
-                effective_max = max(500, int(client_max_rpm))
+                effective_max = max(500, int(client_max_rpm), int(self.peak_rpm_seen))
             elif client_max_rpm and 500 <= client_max_rpm < 3000:
-                effective_max = int(client_max_rpm)
+                effective_max = max(int(client_max_rpm), int(self.peak_rpm_seen))
             else:
                 effective_max = max(3000, self.max_rpm)
         pct = max(0.0, min(1.0, rpm / effective_max))
