@@ -67,14 +67,15 @@ def lookup_ac_car_max_rpm(car_name: str, library_roots: list[Path] | None = None
 
 
 def decode_ac_handshake_car(resp: bytes) -> str:
-    """Decode carName (wchar_t[50] = 100 bytes UTF-16LE) from AC handshake response."""
+    """Decode carName (wchar_t[50] = 100 bytes UTF-16LE) from AC handshake response.
+    AC terminates handshake strings with '%' as well as NUL."""
     if len(resp) < 2:
         return ""
     raw = resp[:100]
     if len(raw) % 2 == 1:
         raw = raw[:-1]
     try:
-        name = raw.decode("utf-16-le", errors="ignore").split("\x00", 1)[0].strip()
+        name = raw.decode("utf-16-le", errors="ignore").split("\x00", 1)[0].split("%", 1)[0].strip()
     except Exception:
         name = ""
     return name

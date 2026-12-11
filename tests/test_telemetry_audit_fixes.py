@@ -620,9 +620,9 @@ class TestRevLedDeduplication(unittest.TestCase):
             parse_ac_packet,
         )
 
-        # Full UTF-16LE car name (>25 chars) must not truncate
+        # Full UTF-16LE car name (>25 chars, '%'-terminated as AC sends) must decode cleanly
         name = "rss_formula_rss_supreme_25"
-        hs = name.encode("utf-16-le").ljust(100, b"\x00") + b"\x00" * 100
+        hs = (name + "%garbage").encode("utf-16-le").ljust(100, b"\x00") + b"\x00" * 100
         self.assertEqual(decode_ac_handshake_car(hs), name)
 
         # Pit limiter (isInPit=1, isEngineLimiterOn=1) must NOT set engine_limiter
