@@ -510,6 +510,27 @@ class TestCenterCalibrationReport(unittest.TestCase):
         self.assertEqual(payload[:3], [0x01, 0xF9, 0x05])
         self.assertEqual(payload[3:], [0x00] * 61)
 
+    def test_refresh_rim_syncs_active_sen_from_sysfs(self):
+        from fanalinux.core import device as dev_mod
+        from fanalinux.core.device import FanatecBase
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sen_file = Path(tmp) / "SEN"
+            sen_file.write_text("450\n")
+            base = FanatecBase()
+            self.assertEqual(base.active_sen, 900)
+            with patch.object(dev_mod, "_read_sysfs_rim_id", return_value=None), \
+                    patch("glob.glob", return_value=[str(sen_file)]):
+                base.refresh_rim()
+            self.assertEqual(base.active_sen, 450)
+
+            # AUTO / 0 keeps existing active_sen instead of clobbering it
+            sen_file.write_text("0\n")
+            with patch.object(dev_mod, "_read_sysfs_rim_id", return_value=None), \
+                    patch("glob.glob", return_value=[str(sen_file)]):
+                base.refresh_rim()
+            self.assertEqual(base.active_sen, 450)
+
 
 if __name__ == "__main__":
     unittest.main()

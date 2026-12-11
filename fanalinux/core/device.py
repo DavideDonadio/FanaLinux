@@ -86,6 +86,19 @@ def read_rim_fw():
     return None
 
 
+def _read_sysfs_sen() -> int | None:
+    """Read active steering range (SEN in degrees) from hid-fanatecff sysfs."""
+    for path in sorted(glob.glob("/sys/class/ftec_tuning/*/SEN")):
+        try:
+            with open(path) as f:
+                val = int(f.read().strip())
+            if 90 <= val <= 2520:
+                return val
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 class FanatecBase:
     def __init__(self, product_id: int = PID_CSL_DD, vendor_id: int = FANATEC_VENDOR_ID):
         self.vendor_id = vendor_id
@@ -120,10 +133,13 @@ class FanatecBase:
         return None
 
     def refresh_rim(self) -> None:
-        """Re-read the rim from sysfs (cheap, no stream steal). Keeps the
-        UI honest across rim hot-swap; missing/unparseable -> None."""
+        """Re-read the rim and active SEN from sysfs (cheap, no stream steal).
+        Keeps the UI honest across rim hot-swap and on-wheel SEN changes."""
         rim_id = _read_sysfs_rim_id()
         self.rim = FanatecRim.from_type_id(rim_id) if rim_id is not None else None
+        sen = _read_sysfs_sen()
+        if sen is not None:
+            self.active_sen = sen
 
     def detect_rim(self) -> FanatecRim | None:
         # Primary: kernel driver sysfs (always present, no timing race).
@@ -172,6 +188,9 @@ class FanatecBase:
                 self.connected = True
                 logger.info(f"Connected to Fanatec on {path}")
                 self.rim = self.detect_rim()
+                sen = _read_sysfs_sen()
+                if sen is not None:
+                    self.active_sen = sen
                 # Channel probe: a failed write (mocked or real) may drop the
                 # connection, so report the post-write state, not the open.
                 try:
