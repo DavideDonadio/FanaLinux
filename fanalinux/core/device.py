@@ -381,8 +381,8 @@ class FanatecBase:
         time.sleep(0.01)
 
     def calibrate_center(self):
-        """Trigger center calibration sequence in hardware."""
-        payload = [REPORT_ID_LEGACY_CMD, 0xF8, 0x09, 0x01, 0x06, 0x01, 0x00, 0x00]
+        """Trigger center calibration in hardware (matches hid-fanatecff ftec_tuning_center_calibration)."""
+        payload = [REPORT_ID_LEGACY_CMD, 0xF9, 0x05] + [0x00] * 61
         self.write_report(payload)
 
     def send_constant_force(self, level: int):

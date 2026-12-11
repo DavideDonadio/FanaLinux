@@ -466,5 +466,19 @@ class TestDetectorMigrationSaveFix(unittest.TestCase):
             self.assertEqual(saved["config_version"], 3)
 
 
+class TestCenterCalibrationReport(unittest.TestCase):
+    def test_calibrate_center_sends_64_byte_csl_dd_report(self):
+        from fanalinux.core.device import FanatecBase
+
+        dev = FanatecBase()
+        dev.write_report = MagicMock()
+        dev.calibrate_center()
+        dev.write_report.assert_called_once()
+        payload = dev.write_report.call_args[0][0]
+        self.assertEqual(len(payload), 64)
+        self.assertEqual(payload[:3], [0x01, 0xF9, 0x05])
+        self.assertEqual(payload[3:], [0x00] * 61)
+
+
 if __name__ == "__main__":
     unittest.main()
