@@ -232,10 +232,13 @@ class TelemetryManager:
             # same forward gear (sequential upshift ignition-cuts also assert
             # isEngineLimiterOn while RPM is dropping into the next gear).
             same_gear = (prev_gear is None or gear == prev_gear)
-            if (not has_authoritative_max and engine_limiter and same_gear
-                    and gear > 0 and rpm > 2000 and (prev_rpm is None or rpm >= prev_rpm - 100)):
+            if (engine_limiter and same_gear and gear > 0 and rpm > 2000
+                    and (prev_rpm is None or rpm >= prev_rpm - 100)):
                 self.peak_rpm_seen = rpm
                 self.max_rpm = rpm
+                if client is not None and has_authoritative_max:
+                    client.max_rpm = rpm
+                    client_max_rpm = rpm
             elif gear > 0 and (prev_gear is None or gear >= prev_gear):
                 allowed_jump = max(500.0, 15000.0 * dt)
                 climb_ok = (prev_rpm is None) or (rpm - prev_rpm <= allowed_jump)
