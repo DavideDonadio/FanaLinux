@@ -198,7 +198,8 @@ class TelemetryManager:
                           wheel_slip=(0.0, 0.0, 0.0, 0.0),
                           wheel_speed=(0.0, 0.0, 0.0, 0.0),
                           suspension=(0.0, 0.0, 0.0, 0.0),
-                          steer_angle=0.0):
+                          steer_angle=0.0,
+                          engine_limiter: bool = False):
         if not self.enabled or not self.device or not self.device.connected:
             return
 
@@ -208,19 +209,30 @@ class TelemetryManager:
         self._last_frame_at = time.monotonic()
 
         # Adaptive Peak Tracking: learn the car's actual rev ceiling live.
-        # Over-rev guard is time-aware: a real pull climbs at most ~12000 rpm/s,
-        # while a downshift money-shift arrives as a near-instant jump (tens of
-        # thousands of rpm/s). A flat per-frame cap stalls learning entirely on
-        # slow feeds (e.g. AC UDP), where legitimate frames climb >500 rpm.
+        # - Ignore downshift money-shifts (gear < prev_gear) and neutral/reverse
+        #   so a brief over-rev spike can never poison max_rpm permanently.
+        # - Check climb rate against prev_rpm (not peak_rpm_seen) so fast 1st-gear
+        #   pulls don't stall learning.
+        # - When the sim reports engine_limiter=True (e.g. AC isEngineLimiterOn),
+        #   lock max_rpm directly to the limiter RPM (even downward).
+        prev_rpm = getattr(self, "_prev_rpm", None)
+        prev_gear = getattr(self, "_prev_gear_for_rpm", None)
+        self._prev_rpm = rpm
+        self._prev_gear_for_rpm = gear
         if self.auto_detect_rpm:
             now = time.monotonic()
             dt = max(0.001, now - getattr(self, "_last_rpm_at", now))
             self._last_rpm_at = now
-            allowed_jump = max(500.0, 15000.0 * dt)
-            if rpm > self.peak_rpm_seen and (self.peak_rpm_seen == 0 or rpm - self.peak_rpm_seen <= allowed_jump):
+            if engine_limiter and gear > 0 and rpm > 2000:
                 self.peak_rpm_seen = rpm
-                if self.peak_rpm_seen > 4000:
-                    self.max_rpm = self.peak_rpm_seen
+                self.max_rpm = rpm
+            elif gear > 0 and (prev_gear is None or gear >= prev_gear):
+                allowed_jump = max(500.0, 15000.0 * dt)
+                climb_ok = (prev_rpm is None) or (rpm - prev_rpm <= allowed_jump)
+                if rpm > self.peak_rpm_seen and climb_ok:
+                    self.peak_rpm_seen = rpm
+                    if self.peak_rpm_seen > 4000:
+                        self.max_rpm = self.peak_rpm_seen
 
         # 1. Update OLED Display
         if self.display_mode == "gear":
@@ -263,7 +275,7 @@ class TelemetryManager:
             (255, 0, 0), (255, 0, 0), (0, 0, 255)
         ]
 
-        if pct >= end_ratio:
+        if engine_limiter or pct >= end_ratio:
             # Shift limit reached: Strobe all blue/white
             self._limiter_strobe = not self._limiter_strobe
             active_colors = [(0, 150, 255)] * 9 if self._limiter_strobe else [(0, 0, 0)] * 9

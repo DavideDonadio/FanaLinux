@@ -26,6 +26,7 @@ def parse_ac_packet(data: bytes) -> dict | None:
             "speed_kmh": float(struct.unpack("<f", data[8:12])[0]),
             "abs_active": bool(data[21]),
             "tc_active": bool(data[22]),
+            "engine_limiter": bool(data[25]),
             "rpm": int(struct.unpack("<f", data[68:72])[0]),
             # Gear: 0 = R, 1 = N, 2 = 1st, 3 = 2nd...
             "gear": int.from_bytes(data[76:80], byteorder="little") - 1,
@@ -132,7 +133,8 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
                             wheel_slip=parsed["wheel_slip"],
                             wheel_speed=parsed["wheel_speed"],
                             suspension=parsed["suspension"],
-                            steer_angle=parsed["steer_angle"]
+                            steer_angle=parsed["steer_angle"],
+                            engine_limiter=parsed["engine_limiter"],
                         )
 
             except Exception as e:

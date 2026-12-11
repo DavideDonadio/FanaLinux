@@ -561,6 +561,48 @@ class TestRevLedDeduplication(unittest.TestCase):
                 mgr2 = TelemetryManager(dev)
                 self.assertEqual((mgr2.rev_start_pct, mgr2.rev_end_pct), (20, 99))
 
+    def test_downshift_spike_ignored_and_engine_limiter_locks_redline(self):
+        from fanalinux.core.telemetry.ac import parse_ac_packet
+        from fanalinux.core.telemetry.manager import TelemetryManager
+
+        buf = bytearray(328)
+        buf[0] = ord('a')
+        buf[25] = 1  # isEngineLimiterOn
+        parsed = parse_ac_packet(bytes(buf))
+        self.assertTrue(parsed["engine_limiter"])
+
+        dev = MagicMock()
+        dev.connected = True
+        dev.active_sen = 900
+        mgr = TelemetryManager(dev)
+        mgr.enabled = True
+        mgr.auto_detect_rpm = True
+        mgr.haptic_engine = MagicMock()
+        mgr.dynamic_ffb_engine = MagicMock()
+
+        # Normal pull in 3rd gear up to 11500
+        mgr._handle_telemetry(rpm=11500, gear=3, speed_kmh=180.0, abs_active=False, tc_active=False)
+        self.assertEqual(mgr.max_rpm, 11500)
+
+        # Downshift money-shift spike in 2nd gear to 13500 must NOT poison max_rpm
+        mgr._handle_telemetry(rpm=13500, gear=2, speed_kmh=175.0, abs_active=False, tc_active=False)
+        self.assertEqual(mgr.max_rpm, 11500)
+
+        # Neutral rev spike must NOT poison max_rpm
+        mgr._handle_telemetry(rpm=14000, gear=0, speed_kmh=0.0, abs_active=False, tc_active=False)
+        self.assertEqual(mgr.max_rpm, 11500)
+
+        # Even if max_rpm were too high, AC engine_limiter=True self-corrects it and strobes
+        mgr.max_rpm = 15000
+        mgr.peak_rpm_seen = 15000
+        mgr._limiter_strobe = False
+        mgr._handle_telemetry(
+            rpm=11800, gear=3, speed_kmh=200.0, abs_active=False, tc_active=False,
+            engine_limiter=True,
+        )
+        self.assertEqual(mgr.max_rpm, 11800)
+        self.assertEqual(dev.set_revleds.call_args[0][0], [(0, 150, 255)] * 9)
+
 
 if __name__ == "__main__":
     unittest.main()

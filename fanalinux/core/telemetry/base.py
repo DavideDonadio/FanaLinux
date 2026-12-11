@@ -65,26 +65,31 @@ class BaseTelemetryClient:
             params = sig.parameters
             has_var_keyword = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
             self._callback_takes_extended = len(params) >= 6 or "wheel_speed" in params or has_var_keyword
+            self._callback_takes_limiter = "engine_limiter" in params or has_var_keyword
         except Exception:
             self._callback_takes_extended = True
+            self._callback_takes_limiter = False
 
     def _dispatch_telemetry(self, rpm: int, gear: int, speed_kmh: float, abs_active: bool, tc_active: bool,
                             wheel_slip=(0.0, 0.0, 0.0, 0.0),
                             wheel_speed=(0.0, 0.0, 0.0, 0.0),
                             suspension=(0.0, 0.0, 0.0, 0.0),
-                            steer_angle=0.0):
-        """Invoke on_telemetry callback safely supporting both 5-arg and extended 9-arg signatures."""
+                            steer_angle=0.0,
+                            engine_limiter: bool = False):
+        """Invoke on_telemetry callback safely supporting both 5-arg and extended signatures."""
         if not self.on_telemetry:
             return
         try:
             if getattr(self, "_callback_takes_extended", True):
-                self.on_telemetry(
-                    rpm, gear, speed_kmh, abs_active, tc_active,
-                    wheel_slip=wheel_slip,
-                    wheel_speed=wheel_speed,
-                    suspension=suspension,
-                    steer_angle=steer_angle
-                )
+                kwargs = {
+                    "wheel_slip": wheel_slip,
+                    "wheel_speed": wheel_speed,
+                    "suspension": suspension,
+                    "steer_angle": steer_angle,
+                }
+                if getattr(self, "_callback_takes_limiter", False):
+                    kwargs["engine_limiter"] = engine_limiter
+                self.on_telemetry(rpm, gear, speed_kmh, abs_active, tc_active, **kwargs)
             else:
                 self.on_telemetry(rpm, gear, speed_kmh, abs_active, tc_active)
         except Exception as e:
