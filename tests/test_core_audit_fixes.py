@@ -467,12 +467,43 @@ class TestDetectorMigrationSaveFix(unittest.TestCase):
 
 
 class TestCenterCalibrationReport(unittest.TestCase):
-    def test_calibrate_center_sends_64_byte_csl_dd_report(self):
+    def test_calibrate_center_prefers_sysfs_center_node(self):
+        from fanalinux.core.device import FanatecBase
+
+        with tempfile.TemporaryDirectory() as tmp:
+            center_file = Path(tmp) / "CENTER"
+            center_file.write_text("")
+            dev = FanatecBase()
+            dev.write_report = MagicMock(return_value=64)
+            with patch("glob.glob", return_value=[str(center_file)]):
+                ok = dev.calibrate_center()
+            self.assertTrue(ok)
+            self.assertEqual(center_file.read_text(), "1\n")
+            dev.write_report.assert_not_called()
+
+    def test_calibrate_center_falls_back_to_pkexec_on_permission_error(self):
         from fanalinux.core.device import FanatecBase
 
         dev = FanatecBase()
-        dev.write_report = MagicMock()
-        dev.calibrate_center()
+        dev.write_report = MagicMock(return_value=64)
+        fake_res = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch("glob.glob", return_value=["/sys/class/ftec_tuning/0003:0EB7:0020.000B/CENTER"]), \
+                patch("builtins.open", side_effect=PermissionError("denied")), \
+                patch("shutil.which", return_value="/usr/bin/pkexec"), \
+                patch("subprocess.run", return_value=fake_res) as mock_run:
+            ok = dev.calibrate_center()
+        self.assertTrue(ok)
+        self.assertEqual(mock_run.call_args[0][0][0], "pkexec")
+        dev.write_report.assert_not_called()
+
+    def test_calibrate_center_falls_back_to_64_byte_hidraw_report_without_sysfs(self):
+        from fanalinux.core.device import FanatecBase
+
+        dev = FanatecBase()
+        dev.write_report = MagicMock(return_value=64)
+        with patch("glob.glob", return_value=[]):
+            ok = dev.calibrate_center()
+        self.assertTrue(ok)
         dev.write_report.assert_called_once()
         payload = dev.write_report.call_args[0][0]
         self.assertEqual(len(payload), 64)

@@ -380,10 +380,40 @@ class FanatecBase:
         self.write_report(out_buf)
         time.sleep(0.01)
 
-    def calibrate_center(self):
-        """Trigger center calibration in hardware (matches hid-fanatecff ftec_tuning_center_calibration)."""
+    def calibrate_center(self) -> bool:
+        """Trigger hardware center calibration in wheelbase non-volatile memory.
+
+        Prefers hid-fanatecff's `/sys/class/ftec_tuning/*/CENTER` sysfs trigger
+        (the kernel driver owns the primary HID interface that accepts the
+        64-byte `0x01 0xF9 0x05` report). Falls back to `pkexec` if `CENTER`
+        exists but isn't writable by the current user, and to a direct 64-byte
+        hidraw report when `hid-fanatecff` is absent.
+        """
+        center_nodes = sorted(glob.glob("/sys/class/ftec_tuning/*/CENTER"))
+        for path in center_nodes:
+            try:
+                with open(path, "w") as f:
+                    f.write("1\n")
+                return True
+            except PermissionError:
+                import shutil
+                import subprocess
+                if shutil.which("pkexec"):
+                    try:
+                        r = subprocess.run(
+                            ["pkexec", "sh", "-c", 'printf 1 > "$1"', "--", path],
+                            capture_output=True, text=True, timeout=60,
+                        )
+                        if r.returncode == 0:
+                            return True
+                    except Exception as e:
+                        logger.warning(f"pkexec CENTER calibration failed: {e}")
+                return False
+            except OSError as e:
+                logger.warning(f"Sysfs CENTER write failed on {path}: {e}")
+
         payload = [REPORT_ID_LEGACY_CMD, 0xF9, 0x05] + [0x00] * 61
-        self.write_report(payload)
+        return self.write_report(payload) > 0
 
     def send_constant_force(self, level: int):
         """

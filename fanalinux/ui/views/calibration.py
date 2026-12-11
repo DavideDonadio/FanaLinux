@@ -506,12 +506,17 @@ class CalibrationView(Adw.PreferencesPage):
             self.on_toast_requested("Emergency Cutoff: All forces, springs, and vibrations zeroed!")
 
     def _on_set_center_clicked(self, btn=None):
-        # One click, both zeros: re-index the base to the current position,
-        # then stamp the app zero from the first fresh post-calibration frame.
-        # The settle flag is consumed in update_steering — never the stale
-        # pre-calibration reading, which is what caused the old ±6° split.
-        if self.device and self.device.connected:
-            def _feedback():
+        # One click, both zeros: re-index the base in hardware first (off the
+        # GTK thread in case sysfs CENTER needs pkexec), then reset app center
+        # to hardware midpoint and settle on the first fresh frame.
+        if not self.device or not self.device.connected:
+            if self.on_toast_requested:
+                self.on_toast_requested("Device not connected!")
+            return
+
+        def _worker():
+            ok = bool(self.device.calibrate_center())
+            if ok:
                 try:
                     self.device.set_display_text("CAL")
                     self.device.set_revleds([(0, 255, 0)] * 9)
@@ -520,18 +525,25 @@ class CalibrationView(Adw.PreferencesPage):
                     self.device.set_revleds([(0, 0, 0)] * 9)
                 except Exception:
                     pass
+            GLib.idle_add(self._finish_set_center, ok)
 
-            threading.Thread(target=_feedback, daemon=True).start()
-            self.device.calibrate_center()
-            self._settle_pending = True
-            if self._settle_timer_id is not None:
-                GLib.source_remove(self._settle_timer_id)
-            self._settle_timer_id = GLib.timeout_add_seconds(4, self._settle_timeout)
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _finish_set_center(self, ok: bool):
+        if not ok:
             if self.on_toast_requested:
-                self.on_toast_requested("Base re-indexed — nudge the wheel slightly to settle the dial!")
-        else:
-            if self.on_toast_requested:
-                self.on_toast_requested("Device not connected!")
+                self.on_toast_requested("Hardware center calibration failed or cancelled.")
+            return False
+        if self.evdev_listener:
+            self.evdev_listener.reset_center()
+        self.wheel_dial.set_angle(0.0)
+        self._settle_pending = True
+        if self._settle_timer_id is not None:
+            GLib.source_remove(self._settle_timer_id)
+        self._settle_timer_id = GLib.timeout_add_seconds(4, self._settle_timeout)
+        if self.on_toast_requested:
+            self.on_toast_requested("Wheelbase center saved to hardware memory!")
+        return False
 
     def _settle_timeout(self):
         self._settle_timer_id = None

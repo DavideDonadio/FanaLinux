@@ -320,14 +320,13 @@ class TestCalibrationFixes(unittest.TestCase):
         dev = MagicMock(connected=True)
         view = CalibrationView(dev)
 
-        with patch("fanalinux.ui.views.calibration.threading.Thread"), \
-             patch("fanalinux.ui.views.calibration.GLib.timeout_add_seconds", side_effect=[101, 202]), \
+        with patch("fanalinux.ui.views.calibration.GLib.timeout_add_seconds", side_effect=[101, 202]), \
              patch("fanalinux.ui.views.calibration.GLib.source_remove") as mock_remove:
-            view._on_set_center_clicked()
+            view._finish_set_center(True)
             self.assertEqual(view._settle_timer_id, 101)
             mock_remove.assert_not_called()
 
-            view._on_set_center_clicked()
+            view._finish_set_center(True)
             mock_remove.assert_called_once_with(101)
             self.assertEqual(view._settle_timer_id, 202)
 
