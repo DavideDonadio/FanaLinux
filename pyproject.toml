@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fanalinux"
-version = "0.10.3"
+version = "1.0.0"
 description = "Native Linux Control Panel and Telemetry Suite for Fanatec Hardware"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["fanatec", "simracing", "linux", "csl-dd", "telemetry", "gtk4", "libadwaita"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: X11 Applications :: GTK",
     "Intended Audience :: End Users/Desktop",
     "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
