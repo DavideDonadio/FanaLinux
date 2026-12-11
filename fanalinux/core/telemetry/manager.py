@@ -242,17 +242,20 @@ class TelemetryManager:
                         self.max_rpm = self.peak_rpm_seen
 
         # 1. Update OLED Display
+        display_sent = False
         if self.display_mode == "gear":
             if gear != self._last_gear:
                 self._last_gear = gear
                 gear_str = "R" if gear < 0 else ("N" if gear == 0 else str(gear))
                 self.device.set_display_text(gear_str)
+                display_sent = True
         elif self.display_mode == "speed":
             speed_int = max(0, min(999, int(speed_kmh)))
             speed_txt = f"{speed_int:03d}"
             if speed_txt != getattr(self, "_last_speed_txt", None):
                 self._last_speed_txt = speed_txt
                 self.device.set_display_text(speed_txt)
+                display_sent = True
 
         # 2. Update 9 RevLEDs
         # Scale: rev lights start at rev_start_pct and strobe at rev_end_pct.
@@ -295,8 +298,15 @@ class TelemetryManager:
             active_colors = [(0, 0, 0)] * 9
 
         rev_colors = tuple(active_colors)
-        if rev_colors != getattr(self, "_last_rev_colors", None):
+        now_led = time.monotonic()
+        last_rev_at = getattr(self, "_last_rev_sent_at", 0.0)
+        if rev_colors != getattr(self, "_last_rev_colors", None) or (now_led - last_rev_at) >= 0.5:
+            if display_sent:
+                # Give the rim MCU a brief gap after a 0x01 OLED display report
+                # so it doesn't drop the immediately following 0xFF RevLED report.
+                time.sleep(0.005)
             self._last_rev_colors = rev_colors
+            self._last_rev_sent_at = time.monotonic()
             self.device.set_revleds(active_colors)
 
         # 3. Handle Flag LEDs on ABS / TC alerts with state tracking and black turn-off
