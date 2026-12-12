@@ -561,15 +561,8 @@ class TestRevLedDeduplication(unittest.TestCase):
                 mgr2 = TelemetryManager(dev)
                 self.assertEqual((mgr2.rev_start_pct, mgr2.rev_end_pct), (20, 99))
 
-    def test_downshift_spike_ignored_and_engine_limiter_locks_redline(self):
-        from fanalinux.core.telemetry.ac import parse_ac_packet
+    def test_downshift_and_neutral_spikes_do_not_poison_max_rpm(self):
         from fanalinux.core.telemetry.manager import TelemetryManager
-
-        buf = bytearray(328)
-        buf[0] = ord('a')
-        buf[25] = 1  # isEngineLimiterOn
-        parsed = parse_ac_packet(bytes(buf))
-        self.assertTrue(parsed["engine_limiter"])
 
         dev = MagicMock()
         dev.connected = True
@@ -592,23 +585,11 @@ class TestRevLedDeduplication(unittest.TestCase):
         mgr._handle_telemetry(rpm=14000, gear=0, speed_kmh=0.0, abs_active=False, tc_active=False)
         self.assertEqual(mgr.max_rpm, 11500)
 
-        # Upshift ignition cut (engine_limiter=True at lower RPM) must NEVER clobber max_rpm downward
-        mgr._handle_telemetry(
-            rpm=8500, gear=4, speed_kmh=202.0, abs_active=False, tc_active=False,
-            engine_limiter=True,
-        )
-        mgr._handle_telemetry(
-            rpm=8550, gear=4, speed_kmh=203.0, abs_active=False, tc_active=False,
-            engine_limiter=True,
-        )
-        self.assertEqual(mgr.max_rpm, 11500)
-        self.assertNotEqual(dev.set_revleds.call_args[0][0], [(0, 150, 255)] * 9)
-
-    def test_ac_utf16_car_name_ui_car_json_and_pit_limiter_ignored(self):
+    def test_ac_utf16_car_name_and_acd_limiter_lookup(self):
         from fanalinux.core.telemetry.ac import (
+            _acd_key,
             decode_ac_handshake_car,
             lookup_ac_car_max_rpm,
-            parse_ac_packet,
         )
 
         # Full UTF-16LE car name (>25 chars, '%'-terminated as AC sends) must decode cleanly
@@ -616,16 +597,7 @@ class TestRevLedDeduplication(unittest.TestCase):
         hs = (name + "%garbage").encode("utf-16-le").ljust(100, b"\x00") + b"\x00" * 100
         self.assertEqual(decode_ac_handshake_car(hs), name)
 
-        # Pit limiter (isInPit=1, isEngineLimiterOn=1) must NOT set engine_limiter
-        buf = bytearray(328)
-        buf[0] = ord('a')
-        buf[24] = 1  # isInPit
-        buf[25] = 1  # isEngineLimiterOn (pit limiter)
-        self.assertFalse(parse_ac_packet(bytes(buf))["engine_limiter"])
-
         # lookup_ac_car_max_rpm reads LIMITER= from packed data.acd and prefers unpacked data/engine.ini
-        from fanalinux.core.telemetry.ac import _acd_key
-
         with tempfile.TemporaryDirectory() as tmp:
             car_dir = Path(tmp) / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / name
             car_dir.mkdir(parents=True)

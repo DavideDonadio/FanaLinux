@@ -198,8 +198,7 @@ class TelemetryManager:
                           wheel_slip=(0.0, 0.0, 0.0, 0.0),
                           wheel_speed=(0.0, 0.0, 0.0, 0.0),
                           suspension=(0.0, 0.0, 0.0, 0.0),
-                          steer_angle=0.0,
-                          engine_limiter: bool = False):
+                          steer_angle=0.0):
         if not self.enabled or not self.device or not self.device.connected:
             return
 
@@ -216,10 +215,9 @@ class TelemetryManager:
             or (client_max_rpm and 500 <= client_max_rpm < 3000)
         )
 
-        # Adaptive Peak Tracking: learns the car's actual rev ceiling live,
-        # and also expands upward if a car's real limiter exceeds its seeded
-        # ui_car.json / protocol max_rpm (e.g. torqueCurve rounded down to 10500
-        # while the car actually revs to 11200 in top gears).
+        # Adaptive Peak Tracking: learns the car's actual rev ceiling live when
+        # the sim/car doesn't report max_rpm, and expands upward if a car ever
+        # legitimately revs past a seeded max_rpm in a forward gear.
         prev_rpm = getattr(self, "_prev_rpm", None)
         prev_gear = getattr(self, "_prev_gear_for_rpm", None)
         self._prev_rpm = rpm
