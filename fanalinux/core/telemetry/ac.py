@@ -45,12 +45,26 @@ def _steam_library_roots() -> list[Path]:
 
 
 def lookup_ac_car_max_rpm(car_name: str, library_roots: list[Path] | None = None) -> int | None:
-    """Read the car's exact redline RPM from Assetto Corsa's ui_car.json torque/power curve."""
+    """Read the car's exact redline RPM from AC's data/engine.ini (LIMITER=)
+    first, falling back to ui/ui_car.json torque/power curve."""
     if not car_name or "/" in car_name or "\\" in car_name or ".." in car_name:
         return None
     roots = library_roots if library_roots is not None else _steam_library_roots()
     for root in roots:
-        ui_json = root / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / car_name / "ui" / "ui_car.json"
+        car_dir = root / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / car_name
+        engine_ini = car_dir / "data" / "engine.ini"
+        if engine_ini.is_file():
+            try:
+                text = engine_ini.read_text(encoding="utf-8", errors="ignore")
+                m = re.search(r"(?im)^\s*LIMITER\s*=\s*(\d+)", text)
+                if m:
+                    limiter = int(m.group(1))
+                    if 1000 <= limiter <= 25000:
+                        return limiter
+            except Exception as e:
+                logger.debug(f"Could not read AC engine.ini for {car_name}: {e}")
+
+        ui_json = car_dir / "ui" / "ui_car.json"
         if not ui_json.is_file():
             continue
         try:

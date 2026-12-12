@@ -623,14 +623,20 @@ class TestRevLedDeduplication(unittest.TestCase):
         buf[25] = 1  # isEngineLimiterOn (pit limiter)
         self.assertFalse(parse_ac_packet(bytes(buf))["engine_limiter"])
 
-        # lookup_ac_car_max_rpm reads exact max RPM from ui_car.json
+        # lookup_ac_car_max_rpm reads exact max RPM from ui_car.json, and prefers engine.ini LIMITER when unpacked
         with tempfile.TemporaryDirectory() as tmp:
-            ui_dir = Path(tmp) / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / name / "ui"
+            car_dir = Path(tmp) / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / name
+            ui_dir = car_dir / "ui"
             ui_dir.mkdir(parents=True)
             (ui_dir / "ui_car.json").write_text(
                 '{"name": "Formula RSS Supreme 25", "torqueCurve": [[4000, 300], [10500, 299]]}'
             )
             self.assertEqual(lookup_ac_car_max_rpm(name, library_roots=[Path(tmp)]), 10500)
+
+            data_dir = car_dir / "data"
+            data_dir.mkdir()
+            (data_dir / "engine.ini").write_text("[ENGINE_DATA]\nLIMITER=9500\nMINIMUM=2800\n")
+            self.assertEqual(lookup_ac_car_max_rpm(name, library_roots=[Path(tmp)]), 9500)
 
 
 if __name__ == "__main__":
