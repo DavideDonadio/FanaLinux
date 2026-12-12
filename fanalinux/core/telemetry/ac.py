@@ -5,7 +5,6 @@ Connects directly to Assetto Corsa's native UDP remote telemetry server (port 99
 to stream RPM, gear, speed, ABS, and TC events in real time.
 """
 
-import json
 import logging
 import re
 import select
@@ -44,9 +43,98 @@ def _steam_library_roots() -> list[Path]:
     return roots
 
 
+def _i32(x: int) -> int:
+    x &= 0xFFFFFFFF
+    return x - 0x100000000 if x & 0x80000000 else x
+
+
+def _c_div(a: int, b: int) -> int:
+    return _i32(int(a / b)) if b != 0 else 0
+
+
+def _acd_key(car_name: str) -> bytes:
+    """Derive standard Kunos data.acd obfuscation key from the car folder name."""
+    n = [b if b < 128 else b - 256 for b in car_name.lower().encode("latin-1", errors="ignore")]
+    ln = len(n)
+    if ln == 0:
+        return b""
+    k1 = _i32(sum(n)) & 0xFF
+    k2 = 0
+    for i in range(0, ln - 1, 2):
+        k2 = _i32(_i32(k2 * n[i]) - n[i + 1])
+    k2 &= 0xFF
+    k3 = 0
+    for i in range(1, ln - 3, 3):
+        k3 = _i32(_c_div(_i32(k3 * n[i]), _i32(n[i + 1] + 0x1B)) + _i32(-0x1B - n[i - 1]))
+    k3 &= 0xFF
+    k4 = 0x1683
+    for i in range(1, ln):
+        k4 = _i32(k4 - n[i])
+    k4 &= 0xFF
+    k5 = 0x42
+    for i in range(1, ln - 4, 4):
+        k5 = _i32(_i32(_i32(n[i] + 0x0F) * k5) * _i32(n[i - 1] + 0x0F) + 0x16)
+    k5 &= 0xFF
+    k6 = 0x65
+    for i in range(0, ln - 2, 2):
+        k6 = _i32(k6 - n[i])
+    k6 &= 0xFF
+    k7 = 0xAB
+    for i in range(0, ln - 2, 2):
+        k7 = _i32(k7 % n[i])
+    k7 &= 0xFF
+    k8 = 0xAB
+    for i in range(0, ln - 1):
+        k8 = _i32(_c_div(k8, n[i]) + n[i + 1])
+    k8 &= 0xFF
+    return f"{k1}-{k2}-{k3}-{k4}-{k5}-{k6}-{k7}-{k8}".encode("ascii")
+
+
+def _read_acd_text(acd_path: Path, car_name: str, target_name: str = "engine.ini") -> str | None:
+    """Read a single file (default engine.ini) in-memory from a standard Kunos data.acd."""
+    try:
+        raw = acd_path.read_bytes()
+    except OSError:
+        return None
+    if len(raw) < 8:
+        return None
+    if struct.unpack_from("<i", raw, 0)[0] == -1111:
+        return None  # CSP-encrypted archive
+    key = _acd_key(car_name)
+    if not key:
+        return None
+    klen = len(key)
+    pos = 0
+    while pos + 4 <= len(raw):
+        name_len = struct.unpack_from("<i", raw, pos)[0]
+        pos += 4
+        if name_len <= 0 or pos + name_len + 4 > len(raw):
+            break
+        fname = raw[pos:pos + name_len].decode("utf-8", errors="ignore")
+        pos += name_len
+        data_len = struct.unpack_from("<i", raw, pos)[0]
+        pos += 4
+        byte_len = data_len * 4
+        if data_len < 0 or pos + byte_len > len(raw):
+            break
+        if fname.lower() == target_name:
+            out = bytes((raw[pos + i * 4] - key[i % klen]) & 0xFF for i in range(data_len))
+            return out.decode("utf-8", errors="ignore")
+        pos += byte_len
+    return None
+
+
+def _parse_engine_limiter(text: str) -> int | None:
+    m = re.search(r"(?im)^\s*LIMITER\s*=\s*(\d+)", text)
+    if not m:
+        return None
+    limiter = int(m.group(1))
+    return limiter if 1000 <= limiter <= 25000 else None
+
+
 def lookup_ac_car_max_rpm(car_name: str, library_roots: list[Path] | None = None) -> int | None:
-    """Read the car's exact redline RPM from AC's data/engine.ini (LIMITER=)
-    first, falling back to ui/ui_car.json torque/power curve."""
+    """Read the car's exact physics rev limiter (LIMITER=) from unpacked
+    data/engine.ini or directly in-memory from packed data.acd."""
     if not car_name or "/" in car_name or "\\" in car_name or ".." in car_name:
         return None
     roots = library_roots if library_roots is not None else _steam_library_roots()
@@ -55,28 +143,19 @@ def lookup_ac_car_max_rpm(car_name: str, library_roots: list[Path] | None = None
         engine_ini = car_dir / "data" / "engine.ini"
         if engine_ini.is_file():
             try:
-                text = engine_ini.read_text(encoding="utf-8", errors="ignore")
-                m = re.search(r"(?im)^\s*LIMITER\s*=\s*(\d+)", text)
-                if m:
-                    limiter = int(m.group(1))
-                    if 1000 <= limiter <= 25000:
-                        return limiter
+                limiter = _parse_engine_limiter(engine_ini.read_text(encoding="utf-8", errors="ignore"))
+                if limiter is not None:
+                    return limiter
             except Exception as e:
                 logger.debug(f"Could not read AC engine.ini for {car_name}: {e}")
 
-        ui_json = car_dir / "ui" / "ui_car.json"
-        if not ui_json.is_file():
-            continue
-        try:
-            data = json.loads(ui_json.read_text(encoding="utf-8", errors="ignore"), strict=False)
-            curve = data.get("torqueCurve") or data.get("powerCurve") or []
-            rpms = [float(pair[0]) for pair in curve if isinstance(pair, (list, tuple)) and len(pair) >= 2]
-            if rpms:
-                peak = int(round(max(rpms)))
-                if 1000 <= peak <= 25000:
-                    return peak
-        except Exception as e:
-            logger.debug(f"Could not read AC ui_car.json for {car_name}: {e}")
+        acd_path = car_dir / "data.acd"
+        if acd_path.is_file():
+            text = _read_acd_text(acd_path, car_name, "engine.ini")
+            if text:
+                limiter = _parse_engine_limiter(text)
+                if limiter is not None:
+                    return limiter
     return None
 
 
