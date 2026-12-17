@@ -151,6 +151,14 @@ class PulseTelemetry(BaseTelemetryClient):
                     self.is_connected = True
                     logger.info("Connected to Pulse telemetry stream")
                 try:
+                    vehicle_name = str(getattr(telem, "vehicle_name", "") or "").strip()
+                    if vehicle_name and vehicle_name != self.car_name:
+                        self.car_name = vehicle_name
+                        if self.on_car_detected:
+                            self.on_car_detected(vehicle_name)
+                    max_rpm = int(getattr(telem, "engine_max_rpm", 0) or 0)
+                    if max_rpm > 500:
+                        self.max_rpm = max_rpm
                     gear = int(telem.gear)
                     rpm = int(telem.engine_rpm)
                     speed_kmh = float(telem.forward_speed_kmh)

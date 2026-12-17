@@ -618,6 +618,52 @@ class TestRevLedDeduplication(unittest.TestCase):
             (data_dir / "engine.ini").write_text("[ENGINE_DATA]\nLIMITER=9200\nMINIMUM=2800\n")
             self.assertEqual(lookup_ac_car_max_rpm(name, library_roots=[Path(tmp)]), 9200)
 
+    def test_authoritative_max_rpm_not_inflated_by_overshoot_and_led9_reachable(self):
+        from fanalinux.core.telemetry.manager import TelemetryManager
+
+        dev = MagicMock()
+        dev.connected = True
+        dev.active_sen = 900
+        mgr = TelemetryManager(dev)
+        mgr.enabled = True
+        mgr.auto_detect_rpm = True
+        mgr.rev_start_pct = 55
+        mgr.rev_end_pct = 98
+        mgr.haptic_engine = MagicMock()
+        mgr.dynamic_ffb_engine = MagicMock()
+        mgr.active_client = MagicMock()
+        mgr.active_client.max_rpm = 9500
+        mgr.active_client.default_max_rpm = 6500
+
+        # Transient rev-limiter overshoot to 9850 must not raise effective_max above 9500
+        mgr._handle_telemetry(rpm=9850, gear=3, speed_kmh=200.0, abs_active=False, tc_active=False)
+        # Just below 98% of 9500 (9250/9500 = 97.37%) must light all 9 solid LEDs (including LED 9 blue)
+        mgr._handle_telemetry(rpm=9250, gear=3, speed_kmh=195.0, abs_active=False, tc_active=False)
+        colors_9250 = dev.set_revleds.call_args[0][0]
+        self.assertEqual(colors_9250[-1], (0, 0, 255))
+
+        # At 98% of 9500 (9320/9500 = 98.1%) must still strobe (would fail if effective_max was 9850)
+        mgr._limiter_strobe = False
+        mgr._handle_telemetry(rpm=9320, gear=3, speed_kmh=198.0, abs_active=False, tc_active=False)
+        colors_9320 = dev.set_revleds.call_args[0][0]
+        self.assertEqual(colors_9320, [(0, 150, 255)] * 9)
+
+    def test_lmu_executable_with_spaces_detected(self):
+        from fanalinux.core.detector import BUILTIN_GAMES, match_game_process
+
+        lmu = next(g for g in BUILTIN_GAMES if g["id"] == "lmu")
+        exes = [e.lower() for e in lmu["executables"]]
+        self.assertIn("le mans ultimate.exe", exes)
+        # Matches both Proton argv[0] and 15-char Linux /proc/<pid>/comm
+        self.assertTrue(any(
+            match_game_process("", [r"Z:\mnt\games\SteamLibrary\steamapps\common\Le Mans Ultimate\Le Mans Ultimate.exe"], e)
+            for e in exes
+        ))
+        self.assertTrue(any(
+            match_game_process("le mans ultimat", [], e)
+            for e in exes
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -147,7 +147,7 @@ BUILTIN_GAMES: list[dict[str, Any]] = [
     {
         "id": "lmu",
         "name": "Le Mans Ultimate",
-        "executables": ["lemansultimate.exe"],
+        "executables": ["le mans ultimate.exe", "lemansultimate.exe"],
         "default_preset": "Default",
         "has_telemetry": True,
         "telemetry_type": "pulse",

@@ -321,7 +321,7 @@ class LedsView(Adw.PreferencesPage):
                 if pct >= end_ratio:
                     return 9
                 if pct >= start_ratio:
-                    return max(1, min(9, int(((pct - start_ratio) / (end_ratio - start_ratio)) * 9)))
+                    return max(1, min(9, int(((pct - start_ratio) / (end_ratio - start_ratio)) * 9) + 1))
                 return 0
 
             try:

@@ -257,13 +257,10 @@ class TelemetryManager:
         # low-rev vehicles up to 3000 RPM. Manual override always wins.
         if not self.auto_detect_rpm:
             effective_max = max(500, int(self.max_rpm))
+        elif has_authoritative_max:
+            effective_max = max(500, int(client_max_rpm))
         else:
-            if client_max_rpm and client_max_rpm > 0 and client_max_rpm != client_default_max:
-                effective_max = max(500, int(client_max_rpm), int(self.peak_rpm_seen))
-            elif client_max_rpm and 500 <= client_max_rpm < 3000:
-                effective_max = max(int(client_max_rpm), int(self.peak_rpm_seen))
-            else:
-                effective_max = max(3000, self.max_rpm)
+            effective_max = max(3000, self.max_rpm)
         pct = max(0.0, min(1.0, rpm / effective_max))
         start_ratio = getattr(self, "rev_start_pct", 55) / 100.0
         end_ratio = max(start_ratio + 0.05, getattr(self, "rev_end_pct", 96) / 100.0)
@@ -280,8 +277,8 @@ class TelemetryManager:
             self._limiter_strobe = not self._limiter_strobe
             active_colors = [(0, 150, 255)] * 9 if self._limiter_strobe else [(0, 0, 0)] * 9
         elif pct >= start_ratio:
-            # Map start_ratio..end_ratio linearly across the 9 LEDs
-            active_count = int(((pct - start_ratio) / (end_ratio - start_ratio)) * 9)
+            # Map start_ratio..end_ratio evenly across all 9 LEDs (1..9)
+            active_count = int(((pct - start_ratio) / (end_ratio - start_ratio)) * 9) + 1
             active_count = max(1, min(9, active_count))
             active_colors = colors[:active_count] + [(0, 0, 0)] * (9 - active_count)
         else:
