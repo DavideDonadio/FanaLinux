@@ -35,6 +35,7 @@ class BaseTelemetryClient:
         self.on_car_detected = on_car_detected
         self.default_max_rpm = default_max_rpm
         self.max_rpm = default_max_rpm
+        self.steer_lock_deg = 0
         self.car_name = "Unknown"
         self._running = False
         self._stop_event = threading.Event()

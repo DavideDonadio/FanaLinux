@@ -159,6 +159,42 @@ def lookup_ac_car_max_rpm(car_name: str, library_roots: list[Path] | None = None
     return None
 
 
+def _parse_steer_lock(text: str) -> int | None:
+    """Extract STEER_LOCK (half-range in degrees) from AC car.ini and return
+    full lock-to-lock steering range in degrees (STEER_LOCK * 2)."""
+    m = re.search(r"^\s*STEER_LOCK\s*=\s*([0-9]+(?:\.[0-9]+)?)", text, re.MULTILINE | re.IGNORECASE)
+    if not m:
+        return None
+    full_deg = int(round(float(m.group(1)) * 2.0))
+    return full_deg if 90 <= full_deg <= 2520 else None
+
+
+def lookup_ac_car_steer_lock(car_name: str, library_roots: list[Path] | None = None) -> int | None:
+    """Look up an AC car's full steering lock (degrees) from data/car.ini or data.acd."""
+    if not car_name or "/" in car_name or "\\" in car_name or ".." in car_name:
+        return None
+    roots = library_roots if library_roots is not None else _steam_library_roots()
+    for root in roots:
+        car_dir = root / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / car_name
+        car_ini = car_dir / "data" / "car.ini"
+        if car_ini.is_file():
+            try:
+                deg = _parse_steer_lock(car_ini.read_text(encoding="utf-8", errors="ignore"))
+                if deg is not None:
+                    return deg
+            except Exception as e:
+                logger.debug(f"Could not read AC car.ini for {car_name}: {e}")
+
+        acd_path = car_dir / "data.acd"
+        if acd_path.is_file():
+            text = _read_acd_text(acd_path, car_name, "car.ini")
+            if text:
+                deg = _parse_steer_lock(text)
+                if deg is not None:
+                    return deg
+    return None
+
+
 def decode_ac_handshake_car(resp: bytes) -> str:
     """Decode carName (wchar_t[50] = 100 bytes UTF-16LE) from AC handshake response.
     AC terminates handshake strings with '%' as well as NUL."""
@@ -262,9 +298,12 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
                                 self.car_name = car_str
                                 car_max = lookup_ac_car_max_rpm(car_str)
                                 self.max_rpm = car_max if car_max else self.default_max_rpm
+                                car_lock = lookup_ac_car_steer_lock(car_str)
+                                self.steer_lock_deg = car_lock if car_lock else 0
                                 logger.info(
                                     f"Connected to Assetto Corsa session: Car={self.car_name}"
                                     + (f" (max_rpm={car_max})" if car_max else "")
+                                    + (f" (steer_lock={car_lock}°)" if car_lock else "")
                                 )
                                 if self.on_car_detected:
                                     self.on_car_detected(self.car_name)

@@ -64,6 +64,7 @@ class TelemetryManager:
         self._limiter_strobe = False
         self._stream_was_alive = False
         self._last_frame_at = 0.0
+        self._auto_sen_applied = 0
 
     def _get_client(self, telem_type: str):
         if telem_type not in self._clients:
@@ -146,6 +147,12 @@ class TelemetryManager:
         self._last_speed_txt = None
         self._last_flag_state = None
         self._last_rev_colors = None
+        if self._auto_sen_applied and getattr(self.device, "sen_auto", False):
+            try:
+                self.device.set_sen(0, preserve_auto=True)
+            except Exception:
+                pass
+        self._auto_sen_applied = 0
         # Stop all instantiated clients to prevent socket leaks / port conflicts
         for client in self._clients.values():
             try:
@@ -191,6 +198,7 @@ class TelemetryManager:
     def set_car_name(self, car_name: str):
         """Reset peak RPM tracking when switching cars so auto-learn adapts cleanly."""
         self.peak_rpm_seen = 0
+        self._auto_sen_applied = 0
         if getattr(self, "auto_detect_rpm", True):
             self.max_rpm = 6500
 
@@ -208,6 +216,17 @@ class TelemetryManager:
         self._last_frame_at = time.monotonic()
 
         client = getattr(self, "active_client", None)
+        if getattr(self.device, "sen_auto", False) and client is not None:
+            car_lock = int(getattr(client, "steer_lock_deg", 0) or 0)
+            if 90 <= car_lock <= 2520:
+                target_sen = max(90, min(2520, int(round(car_lock / 10.0)) * 10))
+                if target_sen != getattr(self, "_auto_sen_applied", 0):
+                    try:
+                        if self.device.set_sen(target_sen, preserve_auto=True):
+                            self._auto_sen_applied = target_sen
+                            logger.info(f"Auto-SEN: set wheelbase range to {target_sen}° for car")
+                    except Exception as e:
+                        logger.debug(f"Auto-SEN update skipped: {e}")
         client_max_rpm = getattr(client, "max_rpm", 0) if client is not None else 0
         client_default_max = getattr(client, "default_max_rpm", None) if client is not None else None
         has_authoritative_max = bool(

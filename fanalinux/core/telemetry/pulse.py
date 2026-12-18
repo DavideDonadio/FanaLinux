@@ -159,6 +159,9 @@ class PulseTelemetry(BaseTelemetryClient):
                     max_rpm = int(getattr(telem, "engine_max_rpm", 0) or 0)
                     if max_rpm > 500:
                         self.max_rpm = max_rpm
+                    phys_range = float(getattr(telem, "physical_steering_wheel_range", 0) or 0)
+                    if 90 <= phys_range <= 2520:
+                        self.steer_lock_deg = int(round(phys_range))
                     gear = int(telem.gear)
                     rpm = int(telem.engine_rpm)
                     speed_kmh = float(telem.forward_speed_kmh)

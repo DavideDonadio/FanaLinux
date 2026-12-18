@@ -664,6 +664,68 @@ class TestRevLedDeduplication(unittest.TestCase):
             for e in exes
         ))
 
+    def test_ac_steer_lock_lookup_and_auto_sen_per_car(self):
+        from fanalinux.core.telemetry.ac import _acd_key, lookup_ac_car_steer_lock
+        from fanalinux.core.telemetry.manager import TelemetryManager
+
+        name = "rss_formula_rss_supreme_25"
+        with tempfile.TemporaryDirectory() as tmp:
+            car_dir = Path(tmp) / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / name
+            car_dir.mkdir(parents=True)
+            key = _acd_key(name)
+            payload = b"[CONTROLS]\nSTEER_LOCK=250\n"
+            fname = b"car.ini"
+            acd_bytes = bytearray()
+            acd_bytes += struct.pack("<i", len(fname)) + fname
+            acd_bytes += struct.pack("<i", len(payload))
+            for i, b in enumerate(payload):
+                acd_bytes += struct.pack("<i", (b + key[i % len(key)]) & 0xFF)
+            (car_dir / "data.acd").write_bytes(bytes(acd_bytes))
+            self.assertEqual(lookup_ac_car_steer_lock(name, library_roots=[Path(tmp)]), 500)
+
+        # When device.sen_auto is True, TelemetryManager applies car steer_lock_deg and restores 0 on stop
+        dev = MagicMock()
+        dev.connected = True
+        dev.sen_auto = True
+        dev.active_sen = 900
+        dev.set_sen.return_value = True
+        mgr = TelemetryManager(dev)
+        mgr.enabled = True
+        mgr.haptic_engine = MagicMock()
+        mgr.dynamic_ffb_engine = MagicMock()
+        mgr.active_client = MagicMock()
+        mgr.active_client.max_rpm = 9500
+        mgr.active_client.default_max_rpm = 6500
+        mgr.active_client.steer_lock_deg = 450
+
+        mgr._handle_telemetry(rpm=5000, gear=2, speed_kmh=100.0, abs_active=False, tc_active=False)
+        dev.set_sen.assert_called_once_with(450, preserve_auto=True)
+
+        # Subsequent frame with same steer lock does not re-send
+        mgr._handle_telemetry(rpm=5500, gear=2, speed_kmh=110.0, abs_active=False, tc_active=False)
+        dev.set_sen.assert_called_once()
+
+        # Stopping telemetry restores hardware Auto (0)
+        mgr.stop()
+        self.assertEqual(dev.set_sen.call_args_list[-1].args, (0,))
+        self.assertEqual(dev.set_sen.call_args_list[-1].kwargs, {"preserve_auto": True})
+
+        # When device.sen_auto is False (fixed SEN preset), TelemetryManager never overrides SEN
+        dev2 = MagicMock()
+        dev2.connected = True
+        dev2.sen_auto = False
+        dev2.active_sen = 900
+        mgr2 = TelemetryManager(dev2)
+        mgr2.enabled = True
+        mgr2.haptic_engine = MagicMock()
+        mgr2.dynamic_ffb_engine = MagicMock()
+        mgr2.active_client = MagicMock()
+        mgr2.active_client.max_rpm = 9500
+        mgr2.active_client.default_max_rpm = 6500
+        mgr2.active_client.steer_lock_deg = 450
+        mgr2._handle_telemetry(rpm=5000, gear=2, speed_kmh=100.0, abs_active=False, tc_active=False)
+        dev2.set_sen.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

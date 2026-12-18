@@ -22,7 +22,11 @@ from fanalinux.core.protocol import (
     LED_SUB_FLAGS,
     LED_SUB_RPM,
     RIM_SPECS,
+    PID_CLUBSPORT_V2,
+    PID_CLUBSPORT_V25,
     PID_CSL_DD,
+    PID_CSL_ELITE,
+    PID_CSL_ELITE_PS4,
     WHEELBASE_PIDS,
     REPORT_ID_DIRECT_DRIVE,
     REPORT_ID_LEGACY_CMD,
@@ -111,6 +115,8 @@ class FanatecBase:
         self._vibration_token = 0
         self.output_inhibited = False # Set by the emergency cutoff, no output until user action re-arms
         self.active_sen = 900
+        self.sen_auto = False
+        self._last_profile: TuningProfile | None = None
         self._lock = threading.RLock()
 
     def find_hidraw_path(self) -> tuple[str, int] | None:
@@ -333,25 +339,40 @@ class FanatecBase:
         payload = [REPORT_ID_LEGACY_CMD] + CMD_DISPLAY_PREFIX + [0x00, 0x00, 0x00]
         self.write_report(payload)
 
-    def apply_tuning_profile(self, profile: TuningProfile):
+    def apply_tuning_profile(self, profile: TuningProfile, *, _preserve_auto: bool = False):
         """Write all tuning attributes from the profile into the hardware registers."""
+        if not _preserve_auto:
+            self._last_profile = profile
         try:
             sen_val = int(getattr(profile, "sen", 0))
         except (ValueError, TypeError):
             sen_val = 0
 
-        # Encode SEN: hardware maps raw byte to (raw + 127) * 10 deg
-        # (verified on CSL DD: raw 90 -> 2170 deg range, raw 0 -> 1270 deg).
-        # Invert: raw = deg // 10 - 127 (mod 256); raw 129 = AUT.
-        if sen_val <= 0 or sen_val < 45:
-            raw_sen = 129  # AUT code
+        # Encode SEN to match hid-fanatecff (hid-ftecff-tuning.c):
+        # - 2520° DD bases (CSL DD / DD Pro / DD1 / DD2): raw = (deg // 10 - 127) & 0xFF,
+        #   AUT (2530) = 0x7E (126).
+        # - 1080° belt bases (CSW / CSL Elite): raw = deg // 10, AUT (1090) = 109 (0x6D).
+        is_belt_base = self.product_id in (
+            PID_CLUBSPORT_V2, PID_CLUBSPORT_V25, PID_CSL_ELITE, PID_CSL_ELITE_PS4,
+        )
+        is_auto = sen_val <= 0 or sen_val < 45
+        if not _preserve_auto:
+            self.sen_auto = is_auto
+
+        if is_auto:
+            raw_sen = 109 if is_belt_base else 0x7E  # AUT code (1090 / 2530)
             self.active_sen = 900
         elif sen_val < 90:
-            raw_sen = (9 - 127) & 0xFF
+            raw_sen = 9 if is_belt_base else ((9 - 127) & 0xFF)
             self.active_sen = 90
+        elif is_belt_base:
+            clamped = min(sen_val, 1080)
+            raw_sen = (clamped // 10) & 0xFF
+            self.active_sen = clamped
         else:
-            raw_sen = ((min(sen_val, 2520) // 10) - 127) & 0xFF
-            self.active_sen = min(sen_val, 2520)
+            clamped = min(sen_val, 2520)
+            raw_sen = ((clamped // 10) - 127) & 0xFF
+            self.active_sen = clamped
 
         try:
             slot = max(1, min(5, int(float(getattr(profile, "slot", 1)))))
@@ -398,6 +419,41 @@ class FanatecBase:
                 out_buf[addr + 1] = int(raw_val) & 0xFF
         self.write_report(out_buf)
         time.sleep(0.01)
+
+    def set_sen(self, degrees: int, *, preserve_auto: bool = False) -> bool:
+        """Set steering sensitivity (SEN) in degrees (0 = Auto) on the wheelbase.
+
+        Prefers hid-fanatecff's `/sys/class/ftec_tuning/*/SEN` single-register
+        attribute when writable, and falls back to re-sending the last applied
+        tuning profile with the updated SEN over hidraw.
+        """
+        if degrees <= 0:
+            target = 0
+        else:
+            target = max(90, min(2520, int(round(degrees / 10.0)) * 10))
+
+        if not preserve_auto:
+            self.sen_auto = (target == 0)
+
+        for path in sorted(glob.glob("/sys/class/ftec_tuning/*/SEN")):
+            try:
+                with open(path, "w") as f:
+                    f.write(f"{target}\n")
+                self.active_sen = 900 if target == 0 else target
+                return True
+            except OSError:
+                continue
+
+        if self._last_profile is not None:
+            from dataclasses import replace
+            try:
+                updated = replace(self._last_profile, sen=target)
+            except TypeError:
+                updated = TuningProfile(sen=target)
+            self.apply_tuning_profile(updated, _preserve_auto=preserve_auto)
+            return True
+
+        return False
 
     def calibrate_center(self) -> bool:
         """Trigger hardware center calibration in wheelbase non-volatile memory.

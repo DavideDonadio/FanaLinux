@@ -1,8 +1,9 @@
 """Regression tests for tuning -> hardware register encoding.
 
 Hardware-free: captures report buffers instead of writing to hidraw.
-Locks in the SEN mapping found via interactive wheel validation:
-hardware true SEN = (raw byte + 127) * 10, AUT code = 129.
+Locks in the SEN mapping matching hid-fanatecff (hid-ftecff-tuning.c):
+DD bases: raw = (deg // 10 - 127) & 0xFF, AUT (2530) = 0x7E (126).
+Belt bases: raw = deg // 10, AUT (1090) = 109.
 """
 
 import sys
@@ -47,7 +48,17 @@ class TestTuningTransfer(unittest.TestCase):
         self.assertEqual(self.sen_byte(90), 138)
 
     def test_sen_auto_code(self):
-        self.assertEqual(self.sen_byte(0), 129)
+        self.assertEqual(self.sen_byte(0), 0x7E)
+        self.assertTrue(self.dev.sen_auto)
+        self.assertEqual(self.sen_byte(900), 219)
+        self.assertFalse(self.dev.sen_auto)
+
+    def test_belt_base_sen_encoding(self):
+        from fanalinux.core.protocol import PID_CLUBSPORT_V25
+        belt = FanatecBase(product_id=PID_CLUBSPORT_V25)
+        self.assertEqual(reg(capture_full_buffer(belt, TuningProfile(slot=1, sen=0)), "SEN"), 109)
+        self.assertEqual(reg(capture_full_buffer(belt, TuningProfile(slot=1, sen=900)), "SEN"), 90)
+        self.assertEqual(reg(capture_full_buffer(belt, TuningProfile(slot=1, sen=1080)), "SEN"), 108)
 
     def test_passthrough_registers(self):
         buf = capture_full_buffer(self.dev, TuningProfile(slot=1, ff=50, ndp=70, bli=50, fei=50, ful=50))
@@ -87,7 +98,7 @@ class TestOfficialDefaults(unittest.TestCase):
         from fanalinux.core.device import FanatecBase
         dev = FanatecBase()
         buf = capture_full_buffer(dev, TuningProfile(slot=1))
-        self.assertEqual(reg(buf, "SEN"), 129)  # AUT
+        self.assertEqual(reg(buf, "SEN"), 0x7E)  # AUT (2530)
         self.assertEqual(reg(buf, "NDP"), 50)
         self.assertEqual(reg(buf, "INT"), 11)
         self.assertEqual(reg(buf, "FUL"), 100)
