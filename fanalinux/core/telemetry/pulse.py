@@ -121,6 +121,13 @@ class PulseTelemetry(BaseTelemetryClient):
                 pass
         self.is_connected = False
 
+    @staticmethod
+    def _resolve_wheel_range(telem) -> int:
+        phys_range = float(getattr(telem, "physical_steering_wheel_range", 0) or 0)
+        vis_range = float(getattr(telem, "visual_steering_wheel_range", 0) or 0)
+        wheel_range = phys_range if 90 <= phys_range <= 2520 else vis_range
+        return int(round(wheel_range)) if 90 <= wheel_range <= 2520 else 0
+
     def _worker(self):
         try:
             from isimotor_pulse_client import IsiMotorClient
@@ -159,9 +166,9 @@ class PulseTelemetry(BaseTelemetryClient):
                     max_rpm = int(getattr(telem, "engine_max_rpm", 0) or 0)
                     if max_rpm > 500:
                         self.max_rpm = max_rpm
-                    phys_range = float(getattr(telem, "physical_steering_wheel_range", 0) or 0)
-                    if 90 <= phys_range <= 2520:
-                        self.steer_lock_deg = int(round(phys_range))
+                    wheel_range = self._resolve_wheel_range(telem)
+                    if wheel_range:
+                        self.steer_lock_deg = wheel_range
                     gear = int(telem.gear)
                     rpm = int(telem.engine_rpm)
                     speed_kmh = float(telem.forward_speed_kmh)

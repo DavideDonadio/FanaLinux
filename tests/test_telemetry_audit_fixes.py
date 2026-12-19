@@ -726,6 +726,27 @@ class TestRevLedDeduplication(unittest.TestCase):
         mgr2._handle_telemetry(rpm=5000, gear=2, speed_kmh=100.0, abs_active=False, tc_active=False)
         dev2.set_sen.assert_not_called()
 
+    def test_pulse_falls_back_to_visual_steering_wheel_range(self):
+        from types import SimpleNamespace
+        from fanalinux.core.telemetry.pulse import PulseTelemetry
+
+        telem = SimpleNamespace(
+            vehicle_name="Team Qatar by Iron Lynx 2026 #62:LM",
+            engine_max_rpm=7800,
+            engine_rpm=4093,
+            gear=1,
+            forward_speed_kmh=57.9,
+            physical_steering_wheel_range=0.0,
+            visual_steering_wheel_range=719.0,
+            ecu=None,
+        )
+        self.assertEqual(PulseTelemetry._resolve_wheel_range(telem), 719)
+        telem.physical_steering_wheel_range = 540.0
+        self.assertEqual(PulseTelemetry._resolve_wheel_range(telem), 540)
+        telem.physical_steering_wheel_range = 0.0
+        telem.visual_steering_wheel_range = 0.0
+        self.assertEqual(PulseTelemetry._resolve_wheel_range(telem), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

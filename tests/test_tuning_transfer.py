@@ -103,6 +103,31 @@ class TestOfficialDefaults(unittest.TestCase):
         self.assertEqual(reg(buf, "INT"), 11)
         self.assertEqual(reg(buf, "FUL"), 100)
 
+    def test_every_builtin_game_has_tuned_factory_preset_and_incremental_seeding(self):
+        import tempfile
+        from unittest.mock import patch
+        from fanalinux.core import presets
+        from fanalinux.core.detector import BUILTIN_GAMES
+
+        for game in BUILTIN_GAMES:
+            dp = game["default_preset"]
+            self.assertIn(dp, presets.DEFAULT_FACTORY_PRESETS, game["id"])
+            self.assertNotEqual(dp, "Default", game["id"])
+
+        # Legacy empty .seeded marker must seed newly added presets without resurrecting deleted legacy ones
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "presets"
+            pdir.mkdir()
+            (pdir / ".seeded").touch()
+            with patch.object(presets, "PRESETS_DIR", pdir), patch.object(presets, "OLD_PRESETS_DIR", Path(tmp) / "old"):
+                presets.init_default_presets()
+                self.assertTrue((pdir / "Default.json").exists())
+                self.assertTrue((pdir / "LMU - rFactor 2.json").exists())
+                self.assertTrue((pdir / "iRacing.json").exists())
+                self.assertTrue((pdir / "Trucking.json").exists())
+                # Deleted legacy preset stays deleted
+                self.assertFalse((pdir / "Drift.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

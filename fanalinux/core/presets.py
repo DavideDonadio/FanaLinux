@@ -43,53 +43,56 @@ DEFAULT_FACTORY_PRESETS: dict[str, dict[str, Any]] = {
         "sen": 900,
         "ff": 100,
         "ffs": 1,
-        "ndp": 25,
+        "ndp": 20,
         "nfr": 5,
         "nin": 0,
-        "int_filter": 2,
-        "fei": 90,
+        "int_filter": 3,
+        "fei": 100,
         "for_mult": 100,
         "spr_mult": 100,
         "dpr_mult": 100,
         "sho": 100,
         "brf": 55,
-        "bli": 80
+        "bli": 0,
+        "ful": 100
     },
     "Assetto Corsa - Formula": {
         "name": "Assetto Corsa - Formula",
         "slot": 1,
-        "sen": 450,
-        "ff": 90,
+        "sen": 900,
+        "ff": 100,
         "ffs": 1,
         "ndp": 20,
         "nfr": 0,
         "nin": 0,
-        "int_filter": 1,
+        "int_filter": 3,
         "fei": 100,
         "for_mult": 100,
         "spr_mult": 100,
         "dpr_mult": 100,
         "sho": 100,
         "brf": 60,
-        "bli": 75
+        "bli": 0,
+        "ful": 100
     },
     "F1 24": {
         "name": "F1 24",
         "slot": 1,
         "sen": 360,
-        "ff": 85,
+        "ff": 100,
         "ffs": 1,
-        "ndp": 15,
+        "ndp": 20,
         "nfr": 0,
         "nin": 0,
-        "int_filter": 1,
+        "int_filter": 4,
         "fei": 100,
         "for_mult": 100,
         "spr_mult": 100,
         "dpr_mult": 100,
         "sho": 100,
         "brf": 50,
-        "bli": 75
+        "bli": 0,
+        "ful": 100
     },
     "Drift": {
         "name": "Drift",
@@ -97,37 +100,143 @@ DEFAULT_FACTORY_PRESETS: dict[str, dict[str, Any]] = {
         "sen": 900,
         "ff": 100,
         "ffs": 1,
-        "ndp": 5,
+        "ndp": 10,
         "nfr": 0,
         "nin": 0,
-        "int_filter": 1,
+        "int_filter": 2,
         "fei": 100,
         "for_mult": 100,
         "spr_mult": 100,
         "dpr_mult": 100,
         "sho": 100,
         "brf": 40,
-        "bli": 0
+        "bli": 0,
+        "ful": 100
     },
     "Rally": {
         "name": "Rally",
         "slot": 1,
         "sen": 540,
-        "ff": 90,
-        "ffs": 0,
-        "ndp": 35,
-        "nfr": 10,
+        "ff": 100,
+        "ffs": 1,
+        "ndp": 25,
+        "nfr": 5,
         "nin": 0,
-        "int_filter": 3,
-        "fei": 80,
+        "int_filter": 4,
+        "fei": 90,
         "for_mult": 100,
         "spr_mult": 100,
         "dpr_mult": 100,
         "sho": 100,
         "brf": 50,
-        "bli": 0
+        "bli": 0,
+        "ful": 100
+    },
+    "LMU - rFactor 2": {
+        "name": "LMU - rFactor 2",
+        "slot": 1,
+        "sen": 0,
+        "ff": 100,
+        "ffs": 1,
+        "ndp": 20,
+        "nfr": 5,
+        "nin": 0,
+        "int_filter": 3,
+        "fei": 100,
+        "for_mult": 100,
+        "spr_mult": 100,
+        "dpr_mult": 100,
+        "sho": 100,
+        "brf": 50,
+        "bli": 0,
+        "ful": 100
+    },
+    "iRacing": {
+        "name": "iRacing",
+        "slot": 1,
+        "sen": 900,
+        "ff": 100,
+        "ffs": 1,
+        "ndp": 20,
+        "nfr": 0,
+        "nin": 0,
+        "int_filter": 4,
+        "fei": 100,
+        "for_mult": 100,
+        "spr_mult": 100,
+        "dpr_mult": 100,
+        "sho": 100,
+        "brf": 50,
+        "bli": 0,
+        "ful": 100
+    },
+    "Automobilista 2": {
+        "name": "Automobilista 2",
+        "slot": 1,
+        "sen": 900,
+        "ff": 100,
+        "ffs": 1,
+        "ndp": 20,
+        "nfr": 5,
+        "nin": 0,
+        "int_filter": 3,
+        "fei": 90,
+        "for_mult": 100,
+        "spr_mult": 100,
+        "dpr_mult": 100,
+        "sho": 100,
+        "brf": 50,
+        "bli": 0,
+        "ful": 100
+    },
+    "BeamNG - Forza": {
+        "name": "BeamNG - Forza",
+        "slot": 1,
+        "sen": 900,
+        "ff": 100,
+        "ffs": 1,
+        "ndp": 25,
+        "nfr": 5,
+        "nin": 0,
+        "int_filter": 4,
+        "fei": 90,
+        "for_mult": 100,
+        "spr_mult": 100,
+        "dpr_mult": 100,
+        "sho": 100,
+        "brf": 50,
+        "bli": 0,
+        "ful": 100
+    },
+    "Trucking": {
+        "name": "Trucking",
+        "slot": 1,
+        "sen": 1800,
+        "ff": 80,
+        "ffs": 1,
+        "ndp": 35,
+        "nfr": 10,
+        "nin": 5,
+        "int_filter": 6,
+        "fei": 80,
+        "for_mult": 100,
+        "spr_mult": 100,
+        "dpr_mult": 100,
+        "sho": 100,
+        "brf": 40,
+        "bli": 0,
+        "ful": 100
     }
 }
+
+_LEGACY_SEEDED_PRESETS = frozenset({
+    "Default",
+    "Assetto Corsa - GT3",
+    "Assetto Corsa - Formula",
+    "F1 24",
+    "Drift",
+    "Rally",
+})
 
 
 def _preset_path(name: str) -> Path | None:
@@ -159,10 +268,17 @@ def init_default_presets() -> None:
                 pass
 
     marker = PRESETS_DIR / ".seeded"
-    seed_all = not marker.exists()
+    seeded_names: set[str] = set()
+    if marker.exists():
+        try:
+            lines = [ln.strip() for ln in marker.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            seeded_names = set(lines) if lines else set(_LEGACY_SEEDED_PRESETS)
+        except Exception:
+            seeded_names = set(_LEGACY_SEEDED_PRESETS)
 
+    newly_seeded = False
     for name, data in DEFAULT_FACTORY_PRESETS.items():
-        if not seed_all and name != "Default":
+        if name in seeded_names and name != "Default":
             continue
         filepath = PRESETS_DIR / f"{name}.json"
         if not filepath.exists():
@@ -172,10 +288,13 @@ def init_default_presets() -> None:
                 logger.info(f"Seeded factory preset: {filepath}")
             except Exception as e:
                 logger.error(f"Failed to seed factory preset {name}: {e}")
+        if name not in seeded_names:
+            seeded_names.add(name)
+            newly_seeded = True
 
-    if seed_all:
+    if newly_seeded or not marker.exists():
         try:
-            marker.touch()
+            marker.write_text("\n".join(sorted(seeded_names)) + "\n", encoding="utf-8")
         except Exception as e:
             logger.error(f"Failed to write preset seed marker: {e}")
 
