@@ -9,15 +9,15 @@ Clean-room implementation designed for Linux interoperability.
 # USB Identifiers
 FANATEC_VENDOR_ID = 0x0EB7
 
-# Known Wheelbase Product IDs (PID)
+# Known Wheelbase Product IDs (PID, per hid-fanatecff hid-ftec.h)
 PID_CSL_DD = 0x0020
 PID_DD_PRO = 0x0021
-PID_PODIUM_DD1 = 0x0001
-PID_PODIUM_DD2 = 0x0002
-PID_CLUBSPORT_V2 = 0x0003
+PID_PODIUM_DD1 = 0x0006
+PID_PODIUM_DD2 = 0x0007
+PID_CLUBSPORT_V2 = 0x0001
 PID_CLUBSPORT_V25 = 0x0004
-PID_CSL_ELITE = 0x0005
-PID_CSL_ELITE_PS4 = 0x0006
+PID_CSL_ELITE = 0x0E03
+PID_CSL_ELITE_PS4 = 0x0005
 
 WHEELBASE_PIDS = (frozenset
     ({

@@ -25,12 +25,12 @@ KNOWN_BASES: dict[int, dict[str, str]] = {
         "desc": "Direct Drive Wheel Base (PC Mode, Red LED)",
         "image": "dd_pro.png",
     },
-    0x0001: {
+    0x0006: {
         "name": "Fanatec Podium Wheel Base DD1",
         "desc": "Direct Drive Wheel Base (High-Torque)",
         "image": "dd1.png",
     },
-    0x0002: {
+    0x0007: {
         "name": "Fanatec Podium Wheel Base DD2",
         "desc": "Direct Drive Wheel Base (High-Torque)",
         "image": "dd2.png",

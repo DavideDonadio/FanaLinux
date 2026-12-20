@@ -494,6 +494,14 @@ class TestWheelbaseDiscovery(unittest.TestCase):
         uevent = "HID_ID=0003:00000EB7:00000020\nHID_NAME=FANATEC CSL DD\n"
         self.assertEqual(self._find(uevent), ("/dev/hidraw4", 0x0020))
 
+    def test_podium_dd_pids_match_hid_fanatecff(self):
+        for pid in (0x0006, 0x0007):
+            uevent = f"HID_ID=0003:00000EB7:0000{pid:04X}\nHID_NAME=FANATEC Podium\n"
+            self.assertEqual(self._find(uevent), ("/dev/hidraw4", pid))
+        # 0x0001 is ClubSport V2 (belt-driven, out of scope for DD WHEELBASE_PIDS)
+        uevent = "HID_ID=0003:00000EB7:00000001\nHID_NAME=FANATEC ClubSport V2\n"
+        self.assertIsNone(self._find(uevent))
+
 
 if __name__ == "__main__":
     unittest.main()
