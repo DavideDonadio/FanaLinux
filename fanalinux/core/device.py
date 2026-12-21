@@ -90,6 +90,57 @@ def read_rim_fw():
     return None
 
 
+def _format_fw_quad(raw) -> str | None:
+    """Decode a 4-byte Fanatec firmware version; None if all 0x00 or all 0xFF.
+    Top 2 bits of byte 0 carry a status flag, leaving the low 6 bits as major."""
+    if len(raw) < 4:
+        return None
+    b0, b1, b2, b3 = (int(raw[i]) & 0xFF for i in range(4))
+    if b0 == b1 == b2 == b3 and b0 in (0x00, 0xFF):
+        return None
+    return f"{b0 & 0x3F}.{b1}.{b2}.{b3}"
+
+
+def parse_system_info_report(data) -> dict | None:
+    """Parse firmware and hardware capability flags from Fanatec HID reports.
+
+    Supports:
+    - 64-byte system info report (0xFF 0x08 0x0A / 0x0B):
+      base FW [5:9], motor FW [12:16], wireless QR FW [19:23],
+      rim ID [24], rim FW [25] (0x0A) / [26] (0x0B),
+      FullForce flag [49] == 2, Boost Kit flag [53] == 7,
+      torque level [55] & 0x0F.
+    - 34-byte wheel input report (0x01):
+      rim ID [30], rim FW [31], 16-bit LE base FW [32:34].
+    """
+    n = len(data)
+    if n == 64 and data[0] == 0xFF and data[1] == 0x08 and data[2] in (0x0A, 0x0B):
+        base_fw = _format_fw_quad(data[5:9])
+        info: dict = {}
+        if base_fw is not None:
+            info["base_fw"] = base_fw
+            info["motor_fw"] = _format_fw_quad(data[12:16])
+            info["wqr_fw"] = _format_fw_quad(data[19:23])
+            info["fullforce"] = (data[49] == 2)
+            info["boost_kit"] = (data[53] == 7)
+            info["torque_level"] = data[55] & 0x0F
+        rim_id = data[24]
+        if rim_id not in (0x00, 0xFF):
+            info["rim_id"] = rim_id
+            info["rim_fw"] = data[26 if data[2] == 0x0B else 25]
+        return info or None
+
+    if n == 34 and data[0] == 0x01 and data[30] != 0xFF:
+        rim_id = data[30]
+        if rim_id not in (0x00, 0xFF):
+            return {
+                "rim_id": rim_id,
+                "rim_fw": data[31],
+                "base_fw_raw": data[32] | (data[33] << 8),
+            }
+    return None
+
+
 def _read_sysfs_sen() -> int | None:
     """Read active steering range (SEN in degrees) from hid-fanatecff sysfs."""
     for path in sorted(glob.glob("/sys/class/ftec_tuning/*/SEN")):
@@ -116,6 +167,7 @@ class FanatecBase:
         self.output_inhibited = False # Set by the emergency cutoff, no output until user action re-arms
         self.active_sen = 900
         self.sen_auto = False
+        self.system_info: dict = {}
         self._last_profile: TuningProfile | None = None
         self._lock = threading.RLock()
 
@@ -170,6 +222,40 @@ class FanatecBase:
             return None
 
 
+    def read_system_info(self, timeout: float = 0.25) -> dict | None:
+        """Request and parse the 64-byte 0xFF 0x08 0x0A/0x0B system info report.
+
+        Populates self.system_info with base/motor/wireless QR firmware versions
+        and Boost Kit / FullForce / torque flags when the base replies.
+        """
+        if not self._fd or not self.connected:
+            return None
+        try:
+            self.write_report([REPORT_ID_DIRECT_DRIVE, 0x08, 0x02] + [0x00] * 61)
+            deadline = time.monotonic() + max(0.0, timeout)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                r, _, _ = select([self._fd], [], [], remaining)
+                if not r:
+                    break
+                payload = os.read(self._fd, 64)
+                parsed = parse_system_info_report(payload)
+                if parsed and "base_fw" in parsed:
+                    self.system_info = parsed
+                    logger.info(
+                        f"System info: base={parsed.get('base_fw')} "
+                        f"motor={parsed.get('motor_fw')} "
+                        f"wqr={parsed.get('wqr_fw')} "
+                        f"boost={parsed.get('boost_kit')} "
+                        f"fullforce={parsed.get('fullforce')}"
+                    )
+                    return parsed
+        except (BlockingIOError, OSError):
+            pass
+        return None
+
     def connect(self) -> bool:
         """Find and open the native Fanatec hidraw node."""
         match = self.find_hidraw_path()
@@ -197,6 +283,10 @@ class FanatecBase:
                 sen = _read_sysfs_sen()
                 if sen is not None:
                     self.active_sen = sen
+                try:
+                    self.read_system_info()
+                except Exception:
+                    pass
                 # Channel probe: a failed write (mocked or real) may drop the
                 # connection, so report the post-write state, not the open.
                 try:
@@ -227,6 +317,7 @@ class FanatecBase:
         with self._lock:
             self.connected = False
             self.rim = None
+            self.system_info = {}
             fd = self._fd
             self._fd = None
             if fd is not None:

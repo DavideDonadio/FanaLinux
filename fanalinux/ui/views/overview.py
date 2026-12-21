@@ -144,13 +144,34 @@ class OverviewView(Adw.PreferencesPage):
         base_img_path = os.path.join(RESOURCES_DIR, "bases", base_info.get("image", "csl_dd.png"))
         rim_img_path = os.path.join(RESOURCES_DIR, "rims", self.current_rim_info.get("image", "formula_v2.png"))
 
-        # Base Row
+        # Base Row (keep native ActionRow layout so thumbnail matches rim/pedal rows)
         self.status_row = Adw.ActionRow()
         self.status_row.set_title(base_info["name"])
         pid_hex = f"0x{self.device.product_id:04X}" if self.device else "0x0020"
         self.status_row.set_subtitle(f"Vendor ID: 0x0EB7 | Product ID: {pid_hex} | PC Mode (Red)")
         base_box, self.base_thumbnail = self._create_thumbnail(base_img_path, "input-gaming-symbolic", size=112, box_width=128, box_height=108)
         self.status_row.add_prefix(base_box)
+
+        self.caps_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.caps_box.set_margin_top(6)
+        self.caps_box.set_visible(False)
+
+        self.boost_badge = Gtk.Label(label="Boost Kit · Off")
+        self.boost_badge.add_css_class("hw-pill-inactive")
+        self.caps_box.append(self.boost_badge)
+
+        self.fullforce_badge = Gtk.Label(label="FullForce · Off")
+        self.fullforce_badge.add_css_class("hw-pill-inactive")
+        self.caps_box.append(self.fullforce_badge)
+
+        # Place capability pills directly inside ActionRow's vertical title box
+        header = self.status_row.get_first_child()
+        child = header.get_first_child() if header else None
+        while child is not None:
+            if isinstance(child, Gtk.Box) and "title" in child.get_css_classes():
+                child.append(self.caps_box)
+                break
+            child = child.get_next_sibling()
 
         status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         status_box.set_valign(Gtk.Align.CENTER)
@@ -227,6 +248,8 @@ class OverviewView(Adw.PreferencesPage):
         info_group.add(self.base_fw_row)
         self.motor_fw_row, self.motor_fw_lbl = make_fw_row("DirectDrive Motor Controller Firmware")
         info_group.add(self.motor_fw_row)
+        self.wqr_fw_row, self.wqr_fw_lbl = make_fw_row("Wireless QR Firmware")
+        info_group.add(self.wqr_fw_row)
         self.rim_fw_row, self.rim_fw_lbl = make_fw_row("Steering Wheel Rim Firmware")
         info_group.add(self.rim_fw_row)
 
@@ -670,6 +693,45 @@ class OverviewView(Adw.PreferencesPage):
             self.pedal_thumbnail.set_pixel_size(64)
         self.pedal_row.set_visible(True)
 
+    def _set_cap_pill(self, lbl: Gtk.Label, text: str, active_class: str | None) -> None:
+        lbl.set_text(text)
+        for cls in ("hw-pill-boost", "hw-pill-fullforce", "hw-pill-inactive"):
+            lbl.remove_css_class(cls)
+        lbl.add_css_class(active_class or "hw-pill-inactive")
+
+    def set_system_info(self, info: dict | None, is_online: bool) -> None:
+        """Populate base, motor, and wireless QR firmware labels and capability pills."""
+        if not is_online:
+            self._set_fw_label(self.base_fw_lbl, "—", active=False)
+            self._set_fw_label(self.motor_fw_lbl, "—", active=False)
+            self._set_fw_label(self.wqr_fw_lbl, "—", active=False)
+            self.caps_box.set_visible(False)
+            return
+
+        info = info or {}
+        base_fw = info.get("base_fw")
+        motor_fw = info.get("motor_fw")
+        wqr_fw = info.get("wqr_fw")
+        self._set_fw_label(self.base_fw_lbl, base_fw or "Not available", active=bool(base_fw))
+        self._set_fw_label(self.motor_fw_lbl, motor_fw or "Not available", active=bool(motor_fw))
+        self._set_fw_label(self.wqr_fw_lbl, wqr_fw or "Not available", active=bool(wqr_fw))
+
+        has_sys = bool(base_fw)
+        self.caps_box.set_visible(has_sys)
+        if has_sys:
+            boost_on = bool(info.get("boost_kit"))
+            ff_on = bool(info.get("fullforce"))
+            self._set_cap_pill(
+                self.boost_badge,
+                "Boost Kit · Active" if boost_on else "Boost Kit · Off",
+                "hw-pill-boost" if boost_on else None,
+            )
+            self._set_cap_pill(
+                self.fullforce_badge,
+                "FullForce · Supported" if ff_on else "FullForce · Off",
+                "hw-pill-fullforce" if ff_on else None,
+            )
+
     def set_connection_status(self, is_online: bool):
         """Update hardware status badge and cards based on connection state."""
         if is_online:
@@ -685,6 +747,7 @@ class OverviewView(Adw.PreferencesPage):
             self.rim_row.set_subtitle(self.current_rim_info["subtitle"])
             self._set_fw_label(self.base_fw_lbl, "Not available", active=False)
             self._set_fw_label(self.motor_fw_lbl, "Not available", active=False)
+            self._set_fw_label(self.wqr_fw_lbl, "Not available", active=False)
         else:
             self.status_dot.remove_css_class("status-dot-online")
             self.status_dot.add_css_class("status-dot-offline")
@@ -697,7 +760,9 @@ class OverviewView(Adw.PreferencesPage):
             self.rim_row.set_subtitle("No steering wheel rim detected")
             self._set_fw_label(self.base_fw_lbl, "—", active=False)
             self._set_fw_label(self.motor_fw_lbl, "—", active=False)
+            self._set_fw_label(self.wqr_fw_lbl, "—", active=False)
             self._set_fw_label(self.rim_fw_lbl, "—", active=False)
+            self.caps_box.set_visible(False)
             # Reset live input gauges
             self.update_steering(0.0, 32768)
             self.update_throttle(0.0)

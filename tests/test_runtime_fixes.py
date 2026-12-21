@@ -502,6 +502,55 @@ class TestWheelbaseDiscovery(unittest.TestCase):
         uevent = "HID_ID=0003:00000EB7:00000001\nHID_NAME=FANATEC ClubSport V2\n"
         self.assertIsNone(self._find(uevent))
 
+    def test_parse_system_info_report_64b_and_34b(self):
+        from fanalinux.core.device import parse_system_info_report
+
+        # 64-byte 0xFF 0x08 0x0A report with top-2 status bits set on major bytes
+        buf = bytearray(64)
+        buf[0:3] = [0xFF, 0x08, 0x0A]
+        buf[5:9] = [0xC1, 9, 2, 3]     # base 1.9.2.3 (0xC1 & 0x3F == 1)
+        buf[12:16] = [0x81, 1, 2, 2]   # motor 1.1.2.2
+        buf[19:23] = [0, 0, 0, 0]      # wqr unreported
+        buf[24] = 0x16                 # F1 Esports V2
+        buf[25] = 5                    # rim FW for 0x0A
+        buf[49] = 2                    # FullForce
+        buf[53] = 7                    # Boost Kit
+        buf[55] = 0x25                 # torque level = 5
+
+        parsed = parse_system_info_report(bytes(buf))
+        self.assertEqual(parsed["base_fw"], "1.9.2.3")
+        self.assertEqual(parsed["motor_fw"], "1.1.2.2")
+        self.assertIsNone(parsed["wqr_fw"])
+        self.assertEqual(parsed["rim_id"], 0x16)
+        self.assertEqual(parsed["rim_fw"], 5)
+        self.assertTrue(parsed["fullforce"])
+        self.assertTrue(parsed["boost_kit"])
+        self.assertEqual(parsed["torque_level"], 5)
+
+        # 0x0B variant reads rim FW from byte 26
+        buf[2] = 0x0B
+        buf[25] = 99
+        buf[26] = 6
+        parsed_b = parse_system_info_report(bytes(buf))
+        self.assertEqual(parsed_b["rim_fw"], 6)
+
+        # Unreported all-0xFF base FW still returns None when no valid rim
+        empty = bytearray(64)
+        empty[0:3] = [0xFF, 0x08, 0x0A]
+        empty[5:9] = [0xFF, 0xFF, 0xFF, 0xFF]
+        empty[24] = 0xFF
+        self.assertIsNone(parse_system_info_report(bytes(empty)))
+
+        # 34-byte 0x01 wheel report fallback
+        wbuf = bytearray(34)
+        wbuf[0] = 0x01
+        wbuf[30] = 0x16
+        wbuf[31] = 5
+        wbuf[32] = 0x01
+        wbuf[33] = 0x09
+        wparsed = parse_system_info_report(bytes(wbuf))
+        self.assertEqual(wparsed, {"rim_id": 0x16, "rim_fw": 5, "base_fw_raw": 0x0901})
+
 
 if __name__ == "__main__":
     unittest.main()

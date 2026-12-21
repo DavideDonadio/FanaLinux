@@ -90,6 +90,33 @@ window {
     font-size: 0.85rem;
 }
 
+.hw-pill-boost {
+    background-color: alpha(@warning_color, 0.18);
+    color: @warning_color;
+    font-weight: 700;
+    border-radius: 9999px;
+    padding: 3px 11px;
+    font-size: 0.85rem;
+}
+
+.hw-pill-fullforce {
+    background-color: alpha(@accent_color, 0.18);
+    color: @accent_color;
+    font-weight: 700;
+    border-radius: 9999px;
+    padding: 3px 11px;
+    font-size: 0.85rem;
+}
+
+.hw-pill-inactive {
+    background-color: alpha(currentColor, 0.08);
+    color: alpha(currentColor, 0.55);
+    font-weight: 500;
+    border-radius: 9999px;
+    padding: 3px 11px;
+    font-size: 0.85rem;
+}
+
 .status-pill-native {
     background-color: alpha(@success_color, 0.15);
     color: @success_color;
