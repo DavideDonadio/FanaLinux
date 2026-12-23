@@ -1,4 +1,4 @@
-# FanaLinux (Fanatec Linux Suite)
+# FanaLinux
 
 [![Linux Compatible](https://img.shields.io/badge/Platform-Linux%20(Fedora%20%2F%20Arch%20%2F%20Ubuntu)-blue.svg)]()
 [![License](https://img.shields.io/badge/License-GPLv3-green.svg)]()
