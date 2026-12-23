@@ -15,6 +15,8 @@ from select import select
 import threading
 import time
 from fanalinux.core.protocol import (
+    BASE_TYPES,
+    BUTTON_MODULES,
     CMD_DISPLAY_PREFIX,
     CMD_INIT,
     CMD_LED_MC,
@@ -114,9 +116,12 @@ def parse_system_info_report(data) -> dict | None:
       rim ID [30], rim FW [31], 16-bit LE base FW [32:34].
     """
     n = len(data)
-    if n == 64 and data[0] == 0xFF and data[1] == 0x08 and data[2] in (0x0A, 0x0B):
+    if n == 64 and data[0] == 0xFF and data[1] == 0x08 and data[2] in BASE_TYPES and data[3] == 0x00:
         base_fw = _format_fw_quad(data[5:9])
-        info: dict = {}
+        info: dict = {
+            "base_type": data[2],
+            "base_name": BASE_TYPES[data[2]],
+        }
         if base_fw is not None:
             info["base_fw"] = base_fw
             info["motor_fw"] = _format_fw_quad(data[12:16])
@@ -128,7 +133,10 @@ def parse_system_info_report(data) -> dict | None:
         if rim_id not in (0x00, 0xFF):
             info["rim_id"] = rim_id
             info["rim_fw"] = data[26 if data[2] == 0x0B else 25]
-        return info or None
+        btn_mod = BUTTON_MODULES.get(data[31])
+        if btn_mod:
+            info["button_module"] = btn_mod
+        return info if ("base_fw" in info or "rim_id" in info) else None
 
     if n == 34 and data[0] == 0x01 and data[30] != 0xFF:
         rim_id = data[30]
@@ -499,10 +507,11 @@ class FanatecBase:
             "BLI": max(0, min(100, safe_int("bli", 0))),
             "BRF": max(0, min(100, safe_int("brf", 50))),
             "FUL": max(0, min(100, safe_int("ful", 100))),
+            "MPS": max(0, min(3, safe_int("mps", 3))),
+            "ACP": max(1, min(4, safe_int("acp", 1))),
         }
 
-        # NOTE: DRI/ACP stay zeroed (no app model: DRI absent from CSL DD
-        # menu so its encoding is unverifiable, ACP has no observable surface).
+        # NOTE: DRI does not exist on Direct-Drive bases (hidden by Fanatec's own app).
         out_buf = [REPORT_ID_DIRECT_DRIVE, 0x03, 0x00] + [0x00] * 61
         for reg_name, raw_val in reg_values.items():
             if reg_name in TUNING_REGISTERS:

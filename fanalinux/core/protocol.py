@@ -66,10 +66,31 @@ TUNING_REGISTERS = {
     "NFR":  0x0E,   # Natural Friction (0 - 100%)
     "BRF":  0x10,   # Brake Force / Load Cell Sensitivity (0 - 100%)
     "FEI":  0x11,   # Force Effect Intensity (0 - 100%)
+    "MPS":  0x12,   # Multi-Position Switch Mode (0=Enc, 1=Pulse, 2=Const, 3=Auto)
     "ACP":  0x13,   # Analogue Paddle Mode (1 to 4)
     "INT":  0x14,   # FFB Interpolation Filter (0 - 20)
     "NIN":  0x15,   # Natural Inertia (0 - 100%)
     "FUL":  0x16,   # FullForce (0 - 100%)
+}
+
+# Wheelbase family IDs reported in 0xFF 0x08 system report byte[2] (byte[3] == 0x00).
+# ClubSport DD, ClubSport DD+, and GT DD Pro share USB PID 0x0020 with CSL DD.
+BASE_TYPES: dict[int, str] = {
+    6: "Fanatec Podium Wheel Base DD1",
+    7: "Fanatec Podium Wheel Base DD1 PS4",
+    8: "Fanatec Podium Wheel Base DD2",
+    9: "Fanatec Gran Turismo DD Pro",
+    10: "Fanatec CSL DD",
+    11: "Fanatec ClubSport DD",
+    12: "Fanatec ClubSport DD+",
+    13: "Fanatec Podium DD",
+    14: "Fanatec Podium DD+",
+}
+
+# Podium button modules reported in 0xFF 0x08 system report byte[31].
+BUTTON_MODULES: dict[int, str] = {
+    1: "Podium Button Module Endurance",
+    2: "Podium Button Module Rally",
 }
 
 # Rim capability table: type ID -> (name, rev LEDs, flag LEDs, display).
@@ -88,7 +109,7 @@ RIM_SPECS: dict[int, tuple[str, int, int, bool]] = {
     0x07: ("CSL Steering Wheel P1 Xbox One", 1, 0, True),
     0x08: ("CSL Steering Wheel P1 V2 / BMW", 1, 0, True),
     0x09: ("CSL Elite Steering Wheel McLaren GT3 V1", 0, 0, True),
-    0x0A: ("ClubSport Steering Wheel Formula V2 / V2.5", 9, 6, True),
+    0x0A: ("ClubSport Steering Wheel Formula V2 / V2.5 / V2.5 X", 9, 6, True),
     0x0B: ("CSL Elite Steering Wheel McLaren GT3 V2", 0, 0, True),
     0x0C: ("Podium Button Module Endurance", 9, 6, True),
     0x0D: ("CSL Elite Steering Wheel WRC (alt code)", 1, 0, True),
@@ -102,6 +123,10 @@ RIM_SPECS: dict[int, tuple[str, int, int, bool]] = {
     0x15: ("ClubSport Universal Hub V2", 0, 0, True),
     0x16: ("ClubSport Steering Wheel F1 Esports V2", 9, 6, True),
     0x18: ("Podium Steering Wheel DD GT X", 9, 6, True),
+    0x1B: ("CSL Elite Steering Wheel Porsche Vision GT", 9, 0, True),
+    0x1C: ("ClubSport Steering Wheel Formula V3", 9, 6, True),
+    0x1D: ("CSL Steering Wheel GT3", 0, 0, True),
+    0x1E: ("Fanatec Wheel Hub", 0, 0, False),
 }
 
 # 7-Segment / OLED character font mapping table

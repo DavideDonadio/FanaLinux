@@ -60,7 +60,6 @@ for persistent installation, permissions and NixOS setup.
 
 ## Known limitations
 
-- Every Apply writes all known registers; DRI/ACP reset to 0/OFF. If you use Drift mode, re-set it on the wheel afterwards.
 - SHO displays On/Off only; granularity unverified beyond that. FFS Linear confirmed by symmetry (Peak verified).
 - BRF can't be validated without load-cell pedals.
 - AC EVO exposes no Linux-readable telemetry yet (waiting on Kunos UDP); ACC's broadcast feed carries no RPM by design.

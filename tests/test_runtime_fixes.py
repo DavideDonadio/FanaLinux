@@ -551,6 +551,23 @@ class TestWheelbaseDiscovery(unittest.TestCase):
         wparsed = parse_system_info_report(bytes(wbuf))
         self.assertEqual(wparsed, {"rim_id": 0x16, "rim_fw": 5, "base_fw_raw": 0x0901})
 
+        # ClubSport DD+ (base_type 12) + Button Module Rally (byte 31 == 2) + Porsche Vision GT (0x1B)
+        from fanalinux.core.hardware import get_base_info
+        from fanalinux.core.device import FanatecRim
+        csdd = bytearray(64)
+        csdd[0:4] = [0xFF, 0x08, 12, 0x00]
+        csdd[5:9] = [2, 1, 0, 4]
+        csdd[24] = 0x1B
+        csdd[31] = 2
+        parsed_cs = parse_system_info_report(bytes(csdd))
+        self.assertEqual(parsed_cs["base_type"], 12)
+        self.assertEqual(parsed_cs["base_name"], "Fanatec ClubSport DD+")
+        self.assertEqual(parsed_cs["button_module"], "Podium Button Module Rally")
+        self.assertEqual(get_base_info(0x0020, base_type=12)["name"], "Fanatec ClubSport DD+")
+        self.assertEqual(FanatecRim.from_type_id(0x1B).name, "CSL Elite Steering Wheel Porsche Vision GT")
+        self.assertEqual(FanatecRim.from_type_id(0x1C).name, "ClubSport Steering Wheel Formula V3")
+        self.assertEqual(FanatecRim.from_type_id(0x1D).name, "CSL Steering Wheel GT3")
+
 
 if __name__ == "__main__":
     unittest.main()

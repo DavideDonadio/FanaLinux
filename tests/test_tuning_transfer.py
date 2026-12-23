@@ -67,6 +67,12 @@ class TestTuningTransfer(unittest.TestCase):
         self.assertEqual(reg(buf, "BLI"), 50)
         self.assertEqual(reg(buf, "FEI"), 50)
         self.assertEqual(reg(buf, "FUL"), 50)
+        self.assertEqual(reg(buf, "MPS"), 3)
+        self.assertEqual(reg(buf, "ACP"), 1)
+
+        buf2 = capture_full_buffer(self.dev, TuningProfile(slot=1, mps=2, acp=4))
+        self.assertEqual(buf2[0x13], 2)  # MPS write offset
+        self.assertEqual(buf2[0x14], 4)  # ACP write offset
 
     def test_scaled_registers(self):
         buf = capture_full_buffer(self.dev, TuningProfile(slot=1, for_mult=60, spr_mult=70, dpr_mult=80, sho=100))

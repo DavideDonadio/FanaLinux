@@ -38,6 +38,7 @@ RIM_ART = {
     0x0F: "bmw_gt3", 0x11: "csl_uhub", 0x12: "csl_wrc",
     0x13: "bmw_v2", 0x14: "rs", 0x15: "uhub_v2",
     0x16: "formula_v2", 0x18: "dd_gtx",
+    0x1B: "porsche_vision_gt", 0x1C: "formula_v3", 0x1D: "csl_gt3",
 }
 # Pedal set thumbnails by USB Product ID (resources/pedals); others use an icon.
 PEDAL_IMAGES = {0x183B: "clubsport_v3.png"}
@@ -718,6 +719,14 @@ class OverviewView(Adw.PreferencesPage):
 
         has_sys = bool(base_fw)
         self.caps_box.set_visible(has_sys)
+        base_type = info.get("base_type")
+        if base_type is not None:
+            pid = self.device.product_id if self.device else 0x0020
+            base_info = get_base_info(pid, base_type=base_type)
+            self.status_row.set_title(base_info["name"])
+            img_path = os.path.join(RESOURCES_DIR, "bases", base_info.get("image", "csl_dd.png"))
+            if os.path.isfile(img_path):
+                self.base_thumbnail.set_from_paintable(Gdk.Texture.new_from_file(Gio.File.new_for_path(img_path)))
         if has_sys:
             boost_on = bool(info.get("boost_kit"))
             ff_on = bool(info.get("fullforce"))

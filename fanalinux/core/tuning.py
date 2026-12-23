@@ -36,6 +36,9 @@ class TuningProfile:
     bli: int = 0            # Brake Level Indicator (0 = Off, 1 - 100%)
     brf: int = 50           # Brake Force for load-cell pedals (0 - 100%)
     ful: int = 100          # FullForce detail effects (0 = Off, 1 - 100%)
+    # Rim Switches and Analogue Paddles
+    mps: int = 3            # Multi-Position Switch: 0=Encoder, 1=Pulse, 2=Constant, 3=Auto
+    acp: int = 1            # Analogue Paddle Mode: 1=Bite Point, 2=Clutch+Handbrake, 3=Gas+Brake, 4=Analogue Axes
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -239,5 +242,30 @@ TUNING_METADATA = [
         "unit": "%",
         "default": 100,
         "category": "Filters and Effects"
+    },
+    {
+        "id": "mps",
+        "reg": "MPS",
+        "name": "Multi-Position Switch (MPS)",
+        "desc": "Rotary switch output mode on supported rims (Auto, Constant, Pulse, or Encoder).",
+        "type": "choice",
+        "options": [(0, "Encoder"), (1, "Pulse"), (2, "Constant"), (3, "Auto")],
+        "default": 3,
+        "category": "Hardware Feedback"
+    },
+    {
+        "id": "acp",
+        "reg": "ACP",
+        "name": "Analogue Paddle Mode (ACP)",
+        "desc": "Function of dual analogue paddles on supported rims and Podium Advanced Paddle Module.",
+        "type": "choice",
+        "options": [
+            (1, "Clutch Bite Point"),
+            (2, "Clutch / Handbrake"),
+            (3, "Brake / Throttle"),
+            (4, "Analogue Axes"),
+        ],
+        "default": 1,
+        "category": "Hardware Feedback"
     },
 ]

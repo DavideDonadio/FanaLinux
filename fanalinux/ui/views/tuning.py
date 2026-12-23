@@ -196,7 +196,7 @@ class TuningView(Adw.PreferencesPage):
         feedback_group = Adw.PreferencesGroup()
         feedback_group.set_title("Hardware Feedback &amp; Pedals")
         feedback_group.set_description("Wheel rim vibration motor level and load-cell brake pressure sensitivity.")
-        for param_id in ["sho", "bli", "brf"]:
+        for param_id in ["sho", "bli", "brf", "mps", "acp"]:
             if param_id in meta_by_id:
                 self._create_control_row(feedback_group, meta_by_id[param_id], compact=False)
         self.add(feedback_group)
@@ -238,7 +238,22 @@ class TuningView(Adw.PreferencesPage):
         param_id = meta["id"]
         current_val = getattr(self.profile, param_id, meta.get("default", 0))
 
-        if meta.get("type") == "toggle":
+        if meta.get("type") == "choice":
+            options = meta["options"]
+            labels = [lbl for _, lbl in options]
+            dd = Gtk.DropDown.new_from_strings(labels)
+            dd.set_valign(Gtk.Align.CENTER)
+            selected_idx = 0
+            for i, (opt_val, _) in enumerate(options):
+                if opt_val == current_val:
+                    selected_idx = i
+                    break
+            dd.set_selected(selected_idx)
+            dd._choice_values = [opt_val for opt_val, _ in options]
+            dd.connect("notify::selected", lambda *a: self._mark_dirty())
+            row.add_suffix(dd)
+            self._controls[param_id] = dd
+        elif meta.get("type") == "toggle":
             switch_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             switch_box.set_valign(Gtk.Align.CENTER)
 
@@ -363,6 +378,10 @@ class TuningView(Adw.PreferencesPage):
                 continue
             if isinstance(ctrl, Gtk.Switch):
                 setattr(self.profile, param_id, 1 if ctrl.get_active() else 0)
+            elif isinstance(ctrl, Gtk.DropDown) and hasattr(ctrl, "_choice_values"):
+                idx = ctrl.get_selected()
+                vals = ctrl._choice_values
+                setattr(self.profile, param_id, vals[idx] if 0 <= idx < len(vals) else meta.get("default", 0))
             elif isinstance(ctrl, Gtk.Adjustment):
                 val = int(ctrl.get_value())
                 if param_id == "sen" and 0 < val < 90:
@@ -412,6 +431,9 @@ class TuningView(Adw.PreferencesPage):
             val = getattr(self.profile, param_id, meta.get("default", 0))
             if isinstance(ctrl, Gtk.Switch):
                 ctrl.set_active(bool(val))
+            elif isinstance(ctrl, Gtk.DropDown) and hasattr(ctrl, "_choice_values"):
+                vals = ctrl._choice_values
+                ctrl.set_selected(vals.index(val) if val in vals else 0)
             elif isinstance(ctrl, Gtk.Adjustment):
                 ctrl.set_value(float(val))
 
@@ -423,6 +445,10 @@ class TuningView(Adw.PreferencesPage):
                 continue
             if isinstance(ctrl, Gtk.Switch):
                 setattr(self.profile, param_id, 1 if ctrl.get_active() else 0)
+            elif isinstance(ctrl, Gtk.DropDown) and hasattr(ctrl, "_choice_values"):
+                idx = ctrl.get_selected()
+                vals = ctrl._choice_values
+                setattr(self.profile, param_id, vals[idx] if 0 <= idx < len(vals) else meta.get("default", 0))
             elif isinstance(ctrl, Gtk.Adjustment):
                 val = int(ctrl.get_value())
                 if param_id == "sen" and 0 < val < 90:

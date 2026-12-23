@@ -39,6 +39,20 @@ KNOWN_BASES: dict[int, dict[str, str]] = {
     # only, per README. Unknown PIDs fall back to the generic entry.
 }
 
+# Direct-Drive base info keyed by 0xFF 0x08 byte[2] (distinguishes bases
+# sharing USB PID 0x0020 such as CSL DD, GT DD Pro, ClubSport DD/DD+).
+KNOWN_BASE_TYPES: dict[int, dict[str, str]] = {
+    6: {"name": "Fanatec Podium Wheel Base DD1", "desc": "Direct Drive Wheel Base (High-Torque)", "image": "dd1.png"},
+    7: {"name": "Fanatec Podium Wheel Base DD1 PS4", "desc": "Direct Drive Wheel Base (High-Torque)", "image": "dd1.png"},
+    8: {"name": "Fanatec Podium Wheel Base DD2", "desc": "Direct Drive Wheel Base (High-Torque)", "image": "dd2.png"},
+    9: {"name": "Fanatec Gran Turismo DD Pro", "desc": "Direct Drive Wheel Base (PC Mode, Red LED)", "image": "dd_pro.png"},
+    10: {"name": "Fanatec CSL DD", "desc": "Direct Drive Wheel Base (PC Mode, Red LED)", "image": "csl_dd.png"},
+    11: {"name": "Fanatec ClubSport DD", "desc": "Direct Drive Wheel Base (12 Nm)", "image": "csl_dd.png"},
+    12: {"name": "Fanatec ClubSport DD+", "desc": "Direct Drive Wheel Base (15 Nm)", "image": "csl_dd.png"},
+    13: {"name": "Fanatec Podium DD", "desc": "Direct Drive Wheel Base (High-Torque)", "image": "dd1.png"},
+    14: {"name": "Fanatec Podium DD+", "desc": "Direct Drive Wheel Base (High-Torque)", "image": "dd2.png"},
+}
+
 # Known Steering Wheel Rims with Dedicated Image Assets
 KNOWN_RIMS = [
     {
@@ -252,8 +266,10 @@ def save_hardware_config(config: HardwareConfig):
         logger.info(f"Saved hardware config: rim_id={config.rim_id}")
 
 
-def get_base_info(product_id: int) -> dict[str, str]:
-    """Retrieve wheelbase model name and image by USB Product ID."""
+def get_base_info(product_id: int, base_type: int | None = None) -> dict[str, str]:
+    """Retrieve wheelbase model name and image by system-report base_type or USB PID."""
+    if base_type is not None and base_type in KNOWN_BASE_TYPES:
+        return KNOWN_BASE_TYPES[base_type]
     return KNOWN_BASES.get(product_id, {
         "name": f"Fanatec Wheelbase (PID 0x{product_id:04X})",
         "desc": f"USB Product ID: 0x{product_id:04X}",
