@@ -23,13 +23,13 @@ class CalibrationView(Adw.PreferencesPage):
         self.on_toast_requested = on_toast_requested
         self.on_output_rearmed = on_output_rearmed
         self.evdev_listener = None
-        self._last_raw_steering = 32768
         self._abort_self_test = False
         self._self_test_running = False
         # Run generation: a restarted test bumps this so the stale worker
         # goes inert instead of fighting the new run.
         self._self_test_gen = 0
         self._settle_timer_id = None
+        self._resetting_switches = False
 
         self._build_ui()
 
@@ -56,7 +56,11 @@ class CalibrationView(Adw.PreferencesPage):
         spring_row.set_icon_name("emblem-synchronizing-symbolic")
 
         def _on_spring_changed(v):
-            spring_lbl.set_text(f"{int(v)}%")
+            val = int(v)
+            spring_lbl.set_text(f"{val}%")
+            if (hasattr(self, "spring_sw") and self.spring_sw.get_active()
+                    and self.device and self.device.connected):
+                self.device.send_centering_spring(val)
 
         spring_box, self.spring_adj, spring_lbl = slider_cluster(
             10, 100, 5, 50, unit="%", width=220, badge_width=5,
@@ -78,7 +82,11 @@ class CalibrationView(Adw.PreferencesPage):
         friction_row.set_icon_name("preferences-system-symbolic")
 
         def _on_friction_changed(v):
-            friction_lbl.set_text(f"{int(v)}%")
+            val = int(v)
+            friction_lbl.set_text(f"{val}%")
+            if (hasattr(self, "friction_sw") and self.friction_sw.get_active()
+                    and self.device and self.device.connected):
+                self.device.send_damper_friction(val)
 
         friction_box, self.friction_adj, friction_lbl = slider_cluster(
             10, 100, 5, 40, unit="%", width=220, badge_width=5,
@@ -154,6 +162,8 @@ class CalibrationView(Adw.PreferencesPage):
         self.add(center_group)
 
     def _on_spring_toggled(self, switch, state):
+        if self._resetting_switches:
+            return False
         if not self.device or not self.device.connected:
             if self.on_toast_requested:
                 self.on_toast_requested("Device not connected!")
@@ -172,6 +182,8 @@ class CalibrationView(Adw.PreferencesPage):
                 self.on_toast_requested("Centering spring disabled")
 
     def _on_friction_toggled(self, switch, state):
+        if self._resetting_switches:
+            return False
         if not self.device or not self.device.connected:
             if self.on_toast_requested:
                 self.on_toast_requested("Device not connected!")
@@ -463,7 +475,6 @@ class CalibrationView(Adw.PreferencesPage):
         threading.Thread(target=_worker, daemon=True).start()
 
     def update_steering(self, norm_val: float, raw_val: int):
-        self._last_raw_steering = raw_val
         if self._settle_pending:
             # First fresh frame after the base re-index: stamp the app zero
             # from this reading, not from the pre-calibration one.
@@ -481,6 +492,27 @@ class CalibrationView(Adw.PreferencesPage):
         max_deg = (active_sen / 2.0) if active_sen > 0 else 450.0
         deg = norm_val * max_deg
         GLib.idle_add(self.wheel_dial.set_angle, deg)
+
+    def on_disconnected(self):
+        """Reset diagnostic switches/dial and cancel active tests and timers."""
+        self._abort_self_test = True
+        self._self_test_gen += 1
+        self._self_test_running = False
+        if hasattr(self, "self_test_btn"):
+            self.self_test_btn.set_sensitive(True)
+            self.self_test_btn.set_label("Run Self-Test")
+        self._settle_pending = False
+        if self._settle_timer_id is not None:
+            GLib.source_remove(self._settle_timer_id)
+            self._settle_timer_id = None
+        if hasattr(self, "wheel_dial") and self.wheel_dial:
+            self.wheel_dial.reset()
+        self._resetting_switches = True
+        try:
+            self.spring_sw.set_active(False)
+            self.friction_sw.set_active(False)
+        finally:
+            self._resetting_switches = False
 
     def _on_emergency_stop_clicked(self, btn):
         self._abort_self_test = True
@@ -500,8 +532,12 @@ class CalibrationView(Adw.PreferencesPage):
                 self.device.clear_display()
             except Exception:
                 pass
-        self.spring_sw.set_active(False)
-        self.friction_sw.set_active(False)
+        self._resetting_switches = True
+        try:
+            self.spring_sw.set_active(False)
+            self.friction_sw.set_active(False)
+        finally:
+            self._resetting_switches = False
         if self.on_toast_requested:
             self.on_toast_requested("Emergency Cutoff: All forces, springs, and vibrations zeroed!")
 
@@ -530,13 +566,13 @@ class CalibrationView(Adw.PreferencesPage):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _finish_set_center(self, ok: bool):
-        if not ok:
+        if not ok or not self.device or not self.device.connected:
             if self.on_toast_requested:
                 self.on_toast_requested("Hardware center calibration failed or cancelled.")
             return False
         if self.evdev_listener:
             self.evdev_listener.reset_center()
-        self.wheel_dial.set_angle(0.0)
+        self.wheel_dial.play_calibration_animation()
         self._settle_pending = True
         if self._settle_timer_id is not None:
             GLib.source_remove(self._settle_timer_id)

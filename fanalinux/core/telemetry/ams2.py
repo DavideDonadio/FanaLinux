@@ -4,6 +4,7 @@ Connects via native Project CARS 2 UDP protocol (default port 5606).
 """
 
 import logging
+import math
 import struct
 from collections.abc import Callable
 
@@ -30,14 +31,8 @@ class AMS2Telemetry(UdpTelemetryClient):
     CAR_PHYSICS_SIZE = 556
 
     # CarFlags bitmask constants
-    CAR_HEADLIGHT = 1 << 0
-    CAR_ENGINE_ACTIVE = 1 << 1
-    CAR_ENGINE_WARNING = 1 << 2
-    CAR_SPEED_LIMITER = 1 << 3
     CAR_ABS = 1 << 4
-    CAR_HANDBRAKE = 1 << 5
     CAR_TCS = 1 << 6
-    CAR_SCS = 1 << 7
 
     def __init__(self,
                  on_telemetry: Callable | None = None,
@@ -82,11 +77,14 @@ class AMS2Telemetry(UdpTelemetryClient):
 
             # Core physics
             speed_ms = struct.unpack_from("<f", data, 36)[0]
+            if not math.isfinite(speed_ms):
+                speed_ms = 0.0
             speed_kmh = max(0.0, float(speed_ms * 3.6))
 
             rpm, max_rpm = struct.unpack_from("<HH", data, 40)
             if max_rpm > 1000:
                 self.max_rpm = int(max_rpm)
+                self.has_authoritative_max = True
 
             raw_steer = struct.unpack_from("<b", data, 44)[0]
             steer_angle = float(raw_steer) / 127.0

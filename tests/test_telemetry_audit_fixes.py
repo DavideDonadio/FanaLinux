@@ -150,7 +150,7 @@ class TestACAuditFixes(unittest.TestCase):
         ):
             client.stop()
 
-        self.assertEqual(events, ["dismiss", "super_stop", "close"])
+        self.assertEqual(events, ["super_stop", "dismiss", "close"])
         self.assertIsNone(client._sock)
 
 
@@ -664,24 +664,18 @@ class TestRevLedDeduplication(unittest.TestCase):
             for e in exes
         ))
 
-    def test_ac_steer_lock_lookup_and_auto_sen_per_car(self):
-        from fanalinux.core.telemetry.ac import _acd_key, lookup_ac_car_steer_lock
+    def test_ac_controls_lock_lookup_and_auto_sen_per_car(self):
+        from fanalinux.core.telemetry.ac import lookup_ac_controls_lock
         from fanalinux.core.telemetry.manager import TelemetryManager
 
-        name = "rss_formula_rss_supreme_25"
         with tempfile.TemporaryDirectory() as tmp:
-            car_dir = Path(tmp) / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / name
-            car_dir.mkdir(parents=True)
-            key = _acd_key(name)
-            payload = b"[CONTROLS]\nSTEER_LOCK=250\n"
-            fname = b"car.ini"
-            acd_bytes = bytearray()
-            acd_bytes += struct.pack("<i", len(fname)) + fname
-            acd_bytes += struct.pack("<i", len(payload))
-            for i, b in enumerate(payload):
-                acd_bytes += struct.pack("<i", (b + key[i % len(key)]) & 0xFF)
-            (car_dir / "data.acd").write_bytes(bytes(acd_bytes))
-            self.assertEqual(lookup_ac_car_steer_lock(name, library_roots=[Path(tmp)]), 500)
+            cfg_dir = (
+                Path(tmp) / "steamapps" / "compatdata" / "244210" / "pfx" / "drive_c"
+                / "users" / "steamuser" / "Documents" / "Assetto Corsa" / "cfg"
+            )
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "controls.ini").write_text("[STEER]\nLOCK=900\n", encoding="utf-8")
+            self.assertEqual(lookup_ac_controls_lock(library_roots=[Path(tmp)]), 900)
 
         # When device.sen_auto is True, TelemetryManager applies car steer_lock_deg and restores 0 on stop
         dev = MagicMock()
@@ -705,10 +699,28 @@ class TestRevLedDeduplication(unittest.TestCase):
         mgr._handle_telemetry(rpm=5500, gear=2, speed_kmh=110.0, abs_active=False, tc_active=False)
         dev.set_sen.assert_called_once()
 
-        # Stopping telemetry restores hardware Auto (0)
+        # Dropping car_lock back to 0 restores hardware Auto (0)
+        mgr.active_client.steer_lock_deg = 0
+        mgr._handle_telemetry(rpm=5500, gear=2, speed_kmh=110.0, abs_active=False, tc_active=False)
+        self.assertEqual(dev.set_sen.call_args_list[-1].args, (0,))
+        self.assertEqual(dev.set_sen.call_args_list[-1].kwargs, {"preserve_auto": True})
+        self.assertEqual(mgr._auto_sen_applied, 0)
+
+        # Re-apply and verify invalidate_output_caches clears cache so reconnect re-applies
+        mgr.active_client.steer_lock_deg = 450
+        mgr._handle_telemetry(rpm=5000, gear=2, speed_kmh=100.0, abs_active=False, tc_active=False)
+        self.assertEqual(mgr._auto_sen_applied, 450)
+        mgr.invalidate_output_caches()
+        self.assertEqual(mgr._auto_sen_applied, 0)
+        calls_before = dev.set_sen.call_count
+        mgr._handle_telemetry(rpm=5000, gear=2, speed_kmh=100.0, abs_active=False, tc_active=False)
+        self.assertEqual(dev.set_sen.call_count, calls_before + 1)
+
+        # Stopping telemetry stops clients first, then restores hardware Auto (0)
         mgr.stop()
         self.assertEqual(dev.set_sen.call_args_list[-1].args, (0,))
         self.assertEqual(dev.set_sen.call_args_list[-1].kwargs, {"preserve_auto": True})
+        self.assertEqual(mgr._auto_sen_applied, 0)
 
         # When device.sen_auto is False (fixed SEN preset), TelemetryManager never overrides SEN
         dev2 = MagicMock()
@@ -725,6 +737,223 @@ class TestRevLedDeduplication(unittest.TestCase):
         mgr2.active_client.steer_lock_deg = 450
         mgr2._handle_telemetry(rpm=5000, gear=2, speed_kmh=100.0, abs_active=False, tc_active=False)
         dev2.set_sen.assert_not_called()
+
+    def test_revled_strobe_rate_limited(self):
+        dev = MagicMock()
+        dev.connected = True
+        dev.active_sen = 900
+        mgr = TelemetryManager(dev)
+        mgr.enabled = True
+        mgr.auto_detect_rpm = False
+        mgr.max_rpm = 10000
+        mgr.rev_start_pct = 55
+        mgr.rev_end_pct = 96
+        mgr.haptic_engine = MagicMock()
+        mgr.dynamic_ffb_engine = MagicMock()
+
+        # First frame at limiter flashes blue immediately
+        mgr._handle_telemetry(rpm=9800, gear=3, speed_kmh=180.0, abs_active=False, tc_active=False)
+        self.assertEqual(dev.set_revleds.call_args[0][0], [(0, 150, 255)] * 9)
+        calls_after_first = dev.set_revleds.call_count
+
+        # Immediate back-to-back frames within 80ms must NOT toggle or spam HID
+        mgr._handle_telemetry(rpm=9800, gear=3, speed_kmh=180.0, abs_active=False, tc_active=False)
+        mgr._handle_telemetry(rpm=9800, gear=3, speed_kmh=180.0, abs_active=False, tc_active=False)
+        self.assertEqual(dev.set_revleds.call_count, calls_after_first)
+
+        # Once 80ms elapses, strobe toggles to off
+        mgr._last_strobe_at -= 0.09
+        mgr._handle_telemetry(rpm=9800, gear=3, speed_kmh=180.0, abs_active=False, tc_active=False)
+        self.assertEqual(dev.set_revleds.call_args[0][0], [(0, 0, 0)] * 9)
+
+    def test_adaptive_rpm_never_drops_below_baseline_and_respects_authoritative_flag(self):
+        dev = MagicMock()
+        dev.connected = True
+        dev.active_sen = 900
+        mgr = TelemetryManager(dev)
+        mgr.enabled = True
+        mgr.auto_detect_rpm = True
+        mgr.haptic_engine = MagicMock()
+        mgr.dynamic_ffb_engine = MagicMock()
+
+        # First pull at 4001 RPM must NOT collapse max_rpm from 6500 down to 4001
+        mgr._handle_telemetry(rpm=4001, gear=1, speed_kmh=40.0, abs_active=False, tc_active=False)
+        self.assertEqual(mgr.max_rpm, 6500)
+
+        # F1 client seeds baseline from default_max_rpm (13500) when no CarStatus yet
+        mgr.peak_rpm_seen = 0
+        mgr.max_rpm = 6500
+        mgr.active_client = F1Telemetry()
+        mgr._handle_telemetry(rpm=5000, gear=1, speed_kmh=60.0, abs_active=False, tc_active=False)
+        self.assertEqual(mgr.max_rpm, 13500)
+
+        # Explicit has_authoritative_max=True holds even when max_rpm == default_max_rpm
+        ac = AssettoCorsaTelemetry()
+        ac.max_rpm = 6500
+        ac.has_authoritative_max = True
+        mgr.active_client = ac
+        mgr.peak_rpm_seen = 0
+        mgr.max_rpm = 6500
+        mgr._handle_telemetry(rpm=6800, gear=2, speed_kmh=100.0, abs_active=False, tc_active=False)
+        self.assertEqual(mgr.max_rpm, 6500)
+
+    def test_scs_paused_exit_times_out_and_stops_zero_spam(self):
+        frames = []
+        client = SCSTelemetry(on_telemetry=lambda *a, **k: frames.append(a))
+        buf = _make_scs_buf(sim_time=5000)
+        # Active driving frame
+        client.process_frame(buf)
+        self.assertTrue(client.is_connected)
+        self.assertEqual(len(frames), 1)
+
+        # Enter pause menu -> dispatches zero frame
+        struct.pack_into("<?", buf, 4, True)
+        client.process_frame(buf)
+        self.assertTrue(client.is_connected)
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[-1][:3], (0, 0, 0.0))
+
+        # Game exits from pause menu: buffer stays paused and frozen > 4s
+        client._last_time_change = time.time() - 5.0
+        client.process_frame(buf)
+        self.assertFalse(client.is_connected)
+        self.assertEqual(len(frames), 2, "Timed-out paused buffer must stop pumping zero frames")
+
+        # Resuming / unpausing recovers immediately
+        struct.pack_into("<?", buf, 4, False)
+        struct.pack_into("<Q", buf, 8, 5001)
+        client.process_frame(buf)
+        self.assertTrue(client.is_connected)
+        self.assertEqual(len(frames), 3)
+
+    def test_f1_2020_58byte_stride_and_2019_23byte_header(self):
+        # F1 2020: 24-byte header, 22 cars, 58-byte CarTelemetryData entries (total 1307B)
+        frames = []
+        client = F1Telemetry(on_telemetry=lambda *a, **k: frames.append((a, k)))
+        player_idx = 5
+        hdr_2020 = bytearray(24)
+        struct.pack_into("<H", hdr_2020, 0, 2020)
+        hdr_2020[5] = 6  # PACKET_ID_CAR_TELEMETRY
+        hdr_2020[22] = player_idx
+        entries_2020 = bytearray(58 * 22)
+        off = player_idx * 58
+        struct.pack_into("<H", entries_2020, off, 295)
+        struct.pack_into("<f", entries_2020, off + 6, -0.25)
+        struct.pack_into("<b", entries_2020, off + 15, 7)
+        struct.pack_into("<H", entries_2020, off + 16, 12100)
+        pkt_2020 = bytes(hdr_2020) + bytes(entries_2020) + b"\x00" * 7
+        self.assertEqual(len(pkt_2020), 1307)
+        self.assertTrue(client.process_packet(pkt_2020))
+        self.assertEqual(frames[-1][0][:3], (12100, 7, 295.0))
+        self.assertAlmostEqual(frames[-1][1]["steer_angle"], -0.25, places=3)
+
+        # F1 2019: 23-byte header, 20 cars, 66-byte CarTelemetryData entries (total 1347B)
+        hdr_2019 = bytearray(23)
+        struct.pack_into("<H", hdr_2019, 0, 2019)
+        hdr_2019[5] = 6
+        hdr_2019[22] = 3
+        entries_2019 = bytearray(66 * 20)
+        off19 = 3 * 66
+        struct.pack_into("<H", entries_2019, off19, 260)
+        struct.pack_into("<f", entries_2019, off19 + 6, 0.3)
+        struct.pack_into("<b", entries_2019, off19 + 15, 6)
+        struct.pack_into("<H", entries_2019, off19 + 16, 11400)
+        pkt_2019 = bytes(hdr_2019) + bytes(entries_2019) + b"\x00" * 4
+        self.assertEqual(len(pkt_2019), 1347)
+        self.assertTrue(client.process_packet(pkt_2019))
+        self.assertEqual(frames[-1][0][:3], (11400, 6, 260.0))
+
+    def test_dynamic_ffb_reset_when_inhibited_invalidates_cache_to_none(self):
+        dev = MagicMock()
+        dev.connected = True
+        dev.output_inhibited = False
+        settings = MagicMock(
+            reverse_damper_enabled=False,
+            speed_sensitive_enabled=True,
+            speed_threshold_min=50,
+            speed_threshold_max=100,
+            damper_effect_strength=80,
+            damper_effect_range=90,
+        )
+        eng = DynamicFFBEngine(dev, settings=settings)
+        eng.update_telemetry(150.0, 3, 0.0, active_sen=900)
+        self.assertEqual(eng._last_applied_damping, 80)
+
+        # Inhibit output and reset -> must not send and must invalidate cache to None
+        dev.output_inhibited = True
+        dev.send_damper_friction.reset_mock()
+        eng.reset()
+        dev.send_damper_friction.assert_not_called()
+        self.assertIsNone(eng._last_applied_damping)
+
+        # Un-inhibit and reset again -> sends 0 and caches 0
+        dev.output_inhibited = False
+        eng.reset()
+        dev.send_damper_friction.assert_called_once_with(0)
+        self.assertEqual(eng._last_applied_damping, 0)
+
+    def test_haptics_honors_friction_limits(self):
+        dev = MagicMock()
+        dev.connected = True
+        high_limit = VibrationSettings(
+            understeer_enabled=True, understeer_strength=8, understeer_friction_limit=30.0,
+            oversteer_enabled=True, oversteer_strength=8, oversteer_friction_limit=30.0,
+            wheel_lock_enabled=False, wheel_spin_enabled=False,
+        )
+        eng = HapticEngine(dev, settings=high_limit)
+        eng._running = True
+        # Moderate 0.25 slip delta must NOT fire when friction limit is 30 deg (thresh 0.50)
+        eng.update_telemetry(rpm=3000, max_rpm=8000, abs_active=False, tc_active=False,
+                             speed_kmh=80.0, wheel_slip=(0.30, 0.30, 0.05, 0.05), steer_angle=0.5)
+        self.assertFalse(eng._pulse_active)
+
+        # Same 0.25 slip delta MUST fire when friction limit is lowered to 0 deg (thresh 0.08)
+        eng.settings.understeer_friction_limit = 0.0
+        eng.update_telemetry(rpm=3000, max_rpm=8000, abs_active=False, tc_active=False,
+                             speed_kmh=80.0, wheel_slip=(0.30, 0.30, 0.05, 0.05), steer_angle=0.5)
+        self.assertTrue(eng._pulse_active)
+
+    def test_detector_prefers_active_pid_and_clears_on_disable_and_reconciles_default_preset(self):
+        from fanalinux.core.detector import GameDetector
+
+        det = GameDetector.__new__(GameDetector)
+        det._enabled = True
+        det.active_game = {"id": "assetto_corsa", "name": "Assetto Corsa"}
+        det.active_pid = 200
+        det.game_mappings = {"assetto_corsa": {"enabled": True, "preset": "GT3"}}
+        det.custom_games = [{"id": "custom1", "preset": "Old", "default_preset": "Old", "executables": []}]
+        det.fallback_preset = "Default"
+        det.save_config = MagicMock()
+
+        # Reconcile clears both preset and default_preset on custom_games
+        det.reconcile_deleted_preset("Old")
+        self.assertEqual(det.custom_games[0]["preset"], "Default")
+        self.assertEqual(det.custom_games[0]["default_preset"], "Default")
+
+        # scan_once prefers active_pid (200) even if PID 100 appears first in /proc
+        fake_files = {
+            "/proc/100/cmdline": b"Z:\\ac\\acs.exe\x00",
+            "/proc/100/comm": "acs.exe\n",
+            "/proc/200/cmdline": b"Z:\\ac\\acs.exe\x00",
+            "/proc/200/comm": "acs.exe\n",
+        }
+
+        def fake_open(path, mode="r", *args, **kwargs):
+            if path not in fake_files:
+                raise FileNotFoundError(path)
+            data = fake_files[path]
+            return io.BytesIO(data) if "b" in mode else io.StringIO(data)
+
+        with patch("os.listdir", return_value=["100", "200"]), \
+             patch("builtins.open", side_effect=fake_open):
+            match = det.scan_once()
+        self.assertIsNotNone(match)
+        self.assertEqual(match["pid"], 200)
+
+        # Disabling detector clears active_game and active_pid cleanly
+        det.enabled = False
+        self.assertIsNone(det.active_game)
+        self.assertIsNone(det.active_pid)
 
     def test_pulse_falls_back_to_visual_steering_wheel_range(self):
         from types import SimpleNamespace

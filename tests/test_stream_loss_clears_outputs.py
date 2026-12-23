@@ -89,6 +89,17 @@ class TestStreamLossClearsOutputs(unittest.TestCase):
         mgr.check_stream_health()
         mgr.haptic_engine.zero_outputs.assert_not_called()
 
+    def test_stream_loss_restores_auto_sen(self):
+        mgr = _manager()
+        mgr.device.sen_auto = True
+        mgr._auto_sen_applied = 540
+        mgr._last_frame_at = time.monotonic()
+        mgr.check_stream_health()
+        mgr._last_frame_at = time.monotonic() - 10.0
+        mgr.check_stream_health()
+        mgr.device.set_sen.assert_called_once_with(0, preserve_auto=True)
+        self.assertEqual(mgr._auto_sen_applied, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

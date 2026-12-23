@@ -38,8 +38,6 @@ class ACCBroadcastTelemetry(BaseTelemetryClient):
     # Outbound (client -> game)
     MSG_REGISTER = 1
     MSG_UNREGISTER = 9
-    MSG_REQUEST_ENTRY_LIST = 10
-    MSG_REQUEST_TRACK_DATA = 11
     # Inbound (game -> client)
     MSG_REGISTRATION_RESULT = 1
     MSG_REALTIME_UPDATE = 2
@@ -83,6 +81,10 @@ class ACCBroadcastTelemetry(BaseTelemetryClient):
             self._sock = None
         self.is_connected = False
         self._connection_id = None
+        self._focused_car = None
+        self._latched_car = None
+        self._last_rx = 0.0
+        self._last_register_at = 0.0
 
     def _register(self):
         pkt = (struct.pack("<BB", self.MSG_REGISTER, self.PROTOCOL_VERSION)
@@ -119,13 +121,6 @@ class ACCBroadcastTelemetry(BaseTelemetryClient):
                 self._connection_id = conn_id
                 self.is_connected = True
                 logger.info(f"ACC broadcast connected (id={conn_id})")
-                try:
-                    self._sock.sendto(struct.pack("<Bi", self.MSG_REQUEST_ENTRY_LIST, conn_id),
-                                      self._target)
-                    self._sock.sendto(struct.pack("<Bi", self.MSG_REQUEST_TRACK_DATA, conn_id),
-                                      self._target)
-                except OSError:
-                    pass
             else:
                 logger.error("ACC rejected broadcast registration (check connectionPassword "
                              "in broadcasting.json)")
@@ -169,22 +164,35 @@ class ACCBroadcastTelemetry(BaseTelemetryClient):
                     "(enable broadcasting in the game's broadcasting.json)")
         self._register()
 
-        while self._running:
-            if self._connection_id is None and time.monotonic() - self._last_register_at > 5.0:
-                self._register()
-            r, _, _ = select.select([self._sock], [], [], 0.5)
-            if not r:
-                if self.is_connected and time.monotonic() - self._last_rx > 4.0:
-                    self.is_connected = False
-                    self._connection_id = None
-                    self._focused_car = None
-                    self._latched_car = None
-                continue
-            try:
-                data, _addr = self._sock.recvfrom(65535)
-            except OSError:
-                continue
-            try:
-                self._handle_message(data)
-            except Exception as e:
-                logger.debug(f"ACC packet parse failed: {e}")
+        try:
+            while self._running:
+                if self._connection_id is None and time.monotonic() - self._last_register_at > 5.0:
+                    self._register()
+                try:
+                    r, _, _ = select.select([self._sock], [], [], 0.5)
+                except (OSError, ValueError) as e:
+                    if self._running:
+                        logger.debug(f"ACC broadcast select error: {e}")
+                    break
+                if not r:
+                    if self.is_connected and time.monotonic() - self._last_rx > 4.0:
+                        self.is_connected = False
+                        self._connection_id = None
+                        self._focused_car = None
+                        self._latched_car = None
+                    continue
+                try:
+                    data, _addr = self._sock.recvfrom(65535)
+                except OSError:
+                    continue
+                try:
+                    self._handle_message(data)
+                except Exception as e:
+                    logger.debug(f"ACC packet parse failed: {e}")
+        finally:
+            if self._sock is not None:
+                try:
+                    self._sock.close()
+                except Exception:
+                    pass
+                self._sock = None

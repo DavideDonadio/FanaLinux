@@ -5,6 +5,7 @@ Supports Forza Motorsport (2023 / FM7) and Forza Horizon 4 / 5.
 """
 
 import logging
+import math
 import struct
 from collections.abc import Callable
 
@@ -28,7 +29,6 @@ class ForzaTelemetry(UdpTelemetryClient):
     # - 324 bytes: Forza Horizon 4/5 Car Dash format (+12-byte Horizon header)
     # - 331 bytes: Forza Motorsport (2023) Dash format (unshifted + 20 trailing bytes)
     MIN_PACKET_SIZE = 311
-    FM7_PACKET_SIZE = 311
     DASH_PACKET_SIZE = 324
     FM2023_PACKET_SIZE = 331
     SLED_PACKET_SIZE = 232
@@ -70,10 +70,11 @@ class ForzaTelemetry(UdpTelemetryClient):
             )
 
             # Update redline dynamically if valid
-            if engine_max_rpm > 1000.0:
+            if math.isfinite(engine_max_rpm) and engine_max_rpm > 1000.0:
                 self.max_rpm = int(engine_max_rpm)
+                self.has_authoritative_max = True
 
-            rpm = max(0, int(current_engine_rpm))
+            rpm = max(0, int(current_engine_rpm)) if math.isfinite(current_engine_rpm) else 0
 
             # If race is not on (e.g. paused / menus), suppress output
             if not is_race_on:

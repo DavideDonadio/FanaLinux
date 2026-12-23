@@ -30,8 +30,6 @@ WHEELBASE_PIDS = (frozenset
 # data but are out of scope: direct-drive only, per README.
 
 # Report IDs
-REPORT_ID_STD_INPUT = 0x01       # 64 bytes: joystick, 16-bit axes, buttons
-REPORT_ID_ALT_INPUT = 0x02       # Alternative input layout
 REPORT_ID_DIRECT_DRIVE = 0xFF    # 64 bytes: Tuning menu, LED MC, vendor telemetry
 REPORT_ID_LEGACY_CMD = 0x01      # 7 bytes payload for legacy commands
 
@@ -46,7 +44,6 @@ LED_SUB_FLAGS = 0x01             # 6 multicolor Flag LEDs (3 left, 3 right)
 # Legacy Command Prefixes (Report ID 0x01)
 CMD_INIT = [0xF5, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
 CMD_DISPLAY_PREFIX = [0xF8, 0x09, 0x01, 0x02]
-CMD_LEGACY_LED_PREFIX = [0xF8, 0x09, 0x08]
 CMD_LEGACY_RUMBLE_PREFIX = [0xF8, 0x09, 0x01, 0x03]
 
 # Tuning Parameter Register Offsets (Within CMD_TUNING Report 0xFF)

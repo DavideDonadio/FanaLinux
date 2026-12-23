@@ -21,9 +21,9 @@ class CalibrationSettings:
     def from_dict(cls, data: dict) -> "CalibrationSettings":
         try:
             raw = int(float(data.get("center_raw", 32768)))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             raw = 32768
-        return cls(center_raw=raw)
+        return cls(center_raw=max(0, min(65535, raw)))
 
 
 def load_calibration_settings() -> CalibrationSettings:

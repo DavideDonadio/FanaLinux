@@ -18,6 +18,7 @@ class HapticEngine:
         self.settings = settings or load_vibration_settings()
         self._running = False
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
 
         # Active pulse state
         self._pulse_end_time = 0.0
@@ -62,7 +63,13 @@ class HapticEngine:
         if self._worker_thread:
             self._worker_thread.join(timeout=0.5)
             self._worker_thread = None
-        self._zero_forces()
+        with self._io_lock:
+            with self._lock:
+                self._pulse_active = False
+                self._pulse_intensity = 0
+                self._pulse_end_time = 0.0
+                self._engine_vibration_level = 0
+            self._zero_forces()
 
     def _zero_forces(self):
         if self.device and self.device.connected:
@@ -74,13 +81,22 @@ class HapticEngine:
 
     def zero_outputs(self):
         """Clear stuck motor outputs without stopping the worker.
-        Stream-loss path: the loop keeps running, so just drop the levels
-        it re-drives from and zero the hardware once."""
-        with self._lock:
-            self._pulse_active = False
-            self._pulse_intensity = 0
-            self._engine_vibration_level = 0
-        self._zero_forces()
+        Stream-loss path: the loop keeps running, so drop the levels under
+        the I/O lock and zero the hardware atomically with respect to the worker."""
+        with self._io_lock:
+            with self._lock:
+                self._pulse_active = False
+                self._pulse_intensity = 0
+                self._pulse_end_time = 0.0
+                self._engine_vibration_level = 0
+                self._suspension_primed = False
+            self._zero_forces()
+
+    @staticmethod
+    def _friction_limit_to_slip_threshold(limit_deg: float) -> float:
+        """Map UI friction-limit degrees (0..30°) monotonically to a slip-ratio delta threshold."""
+        clamped = max(0.0, min(30.0, float(limit_deg)))
+        return 0.08 + (clamped / 30.0) * 0.42
 
     def trigger_pulse(self, intensity_pct: int, duration_sec: float):
         """Request a high-priority vibration pulse (e.g. ABS, TC, Rev Limiter)."""
@@ -154,15 +170,21 @@ class HapticEngine:
         rear_slip = max(abs(rl_slip), abs(rr_slip))
 
         # Evaluated independently: either end can step out regardless of the other.
+        understeer_thresh = self._friction_limit_to_slip_threshold(
+            getattr(self.settings, "understeer_friction_limit", 6.3)
+        )
+        oversteer_thresh = self._friction_limit_to_slip_threshold(
+            getattr(self.settings, "oversteer_friction_limit", 0.0)
+        )
         if self.settings.understeer_enabled and speed_kmh > 20.0 and abs(steer_angle) > 0.1:
             # Front tires scrubbing significantly more than rear
-            if (front_slip - rear_slip) > 0.15 and (now - self._last_slip_pulse) >= 0.09:
+            if (front_slip - rear_slip) > understeer_thresh and (now - self._last_slip_pulse) >= 0.09:
                 self._last_slip_pulse = now
                 intensity = max(10, min(100, self.settings.understeer_strength * 10))
                 self.trigger_pulse(intensity, 0.08)
         if self.settings.oversteer_enabled and speed_kmh > 20.0:
             # Rear tires stepping out
-            if (rear_slip - front_slip) > 0.20 and (now - self._last_oversteer_pulse) >= 0.09:
+            if (rear_slip - front_slip) > oversteer_thresh and (now - self._last_oversteer_pulse) >= 0.09:
                 self._last_oversteer_pulse = now
                 intensity = max(10, min(100, self.settings.oversteer_strength * 10))
                 self.trigger_pulse(intensity, 0.08)
@@ -183,15 +205,14 @@ class HapticEngine:
                 self._last_suspension = list(suspension)
 
         # 8. Engine Vibration baseline
+        engine_level = 0
         if self.settings.engine_enabled and rpm > 300:
             initial_thresh = (self.settings.engine_initial / 100.0)
             if rpm_ratio >= initial_thresh:
                 scaled = (rpm_ratio - initial_thresh) / max(0.01, 1.0 - initial_thresh)
-                self._engine_vibration_level = int(scaled * (self.settings.engine_strength * 6))
-            else:
-                self._engine_vibration_level = 0
-        else:
-            self._engine_vibration_level = 0
+                engine_level = int(scaled * (self.settings.engine_strength * 6))
+        with self._lock:
+            self._engine_vibration_level = engine_level
 
     def _haptic_loop(self):
         """
@@ -206,38 +227,38 @@ class HapticEngine:
         while not self._stop_event.is_set():
             now = time.time()
             active_intensity = 0
+            did_pulse = False
 
-            with self._lock:
-                if self._pulse_active:
-                    if now < self._pulse_end_time:
-                        active_intensity = self._pulse_intensity
-                    else:
-                        self._pulse_active = False
-                        self._pulse_intensity = 0
+            with self._io_lock:
+                with self._lock:
+                    if self._pulse_active:
+                        if now < self._pulse_end_time:
+                            active_intensity = self._pulse_intensity
+                        else:
+                            self._pulse_active = False
+                            self._pulse_intensity = 0
+                    if active_intensity == 0 and self._engine_vibration_level > 0:
+                        active_intensity = self._engine_vibration_level
 
-            # If no active pulse, check continuous engine vibration
-            if active_intensity == 0 and self._engine_vibration_level > 0:
-                active_intensity = self._engine_vibration_level
+                if active_intensity > 0 and self.device and self.device.connected:
+                    did_pulse = True
+                    was_active = True
+                    # Direct drive torque amplitude
+                    amp = int((active_intensity / 100.0) * 5500)
+                    torque = amp if toggle_state else -amp
+                    toggle_state = not toggle_state
 
-            if active_intensity > 0 and self.device and self.device.connected:
-                was_active = True
-                # Direct drive torque amplitude
-                amp = int((active_intensity / 100.0) * 5500)
-                torque = amp if toggle_state else -amp
-                toggle_state = not toggle_state
+                    # Pedal and handle rumble
+                    pedal_rumble = int((active_intensity / 100.0) * 255)
 
-                # Pedal and handle rumble
-                pedal_rumble = int((active_intensity / 100.0) * 255)
-
-                try:
-                    self.device.send_constant_force(torque)
-                    self.device.send_handle_vibration(pedal_rumble, pedal_rumble)
-                except Exception:
-                    pass
-                time.sleep(half_period)
-            else:
-                # Idle: zero forces ONCE upon transition from active, then sleep without USB chatter
-                if was_active:
+                    try:
+                        self.device.send_constant_force(torque)
+                        self.device.send_handle_vibration(pedal_rumble, pedal_rumble)
+                    except Exception:
+                        pass
+                elif was_active:
+                    # Idle: zero forces ONCE upon transition from active, then sleep without USB chatter
                     self._zero_forces()
                     was_active = False
-                time.sleep(0.04)
+
+            time.sleep(half_period if did_pulse else 0.04)

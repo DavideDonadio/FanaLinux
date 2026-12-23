@@ -3,12 +3,12 @@ Preset Management for FanaLinux.
 Handles listing, loading, saving, and auto-seeding baseline tuning presets.
 """
 
-import json
 import logging
 import shutil
 from pathlib import Path
 from typing import Any
 
+from fanalinux.core.persistence import load_json_dict, save_json_dict
 from fanalinux.core.tuning import TuningProfile
 
 logger = logging.getLogger("fanalinux.presets")
@@ -281,14 +281,15 @@ def init_default_presets() -> None:
         if name in seeded_names and name != "Default":
             continue
         filepath = PRESETS_DIR / f"{name}.json"
-        if not filepath.exists():
-            try:
-                with open(filepath, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=2)
+        if filepath.exists():
+            seeded = True
+        else:
+            seeded = save_json_dict(filepath, data)
+            if seeded:
                 logger.info(f"Seeded factory preset: {filepath}")
-            except Exception as e:
-                logger.error(f"Failed to seed factory preset {name}: {e}")
-        if name not in seeded_names:
+            else:
+                logger.error(f"Failed to seed factory preset {name}")
+        if seeded and name not in seeded_names:
             seeded_names.add(name)
             newly_seeded = True
 
@@ -319,15 +320,16 @@ def load_preset(name: str) -> TuningProfile | None:
     filepath = _preset_path(name)
     if filepath is None or not filepath.exists():
         return None
+    data = load_json_dict(filepath)
+    if data is None:
+        return None
     try:
-        with open(filepath, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            prof = TuningProfile.from_dict(data)
-            try:
-                prof.slot = max(1, min(5, int(float(getattr(prof, "slot", 1)))))
-            except (ValueError, TypeError):
-                prof.slot = 1
-            return prof
+        prof = TuningProfile.from_dict(data)
+        try:
+            prof.slot = max(1, min(5, int(float(getattr(prof, "slot", 1)))))
+        except (ValueError, TypeError):
+            prof.slot = 1
+        return prof
     except Exception as e:
         logger.error(f"Error loading preset '{name}': {e}")
         return None
@@ -345,13 +347,7 @@ def save_preset(name: str, profile: TuningProfile) -> bool:
     except (ValueError, TypeError):
         profile.slot = 1
     filepath = PRESETS_DIR / f"{safe_name}.json"
-    try:
-        with open(filepath, "w", encoding="utf-8") as f:
-            f.write(profile.to_json())
-        return True
-    except Exception as e:
-        logger.error(f"Error saving preset '{safe_name}': {e}")
-        return False
+    return save_json_dict(filepath, profile.to_dict())
 
 
 def delete_preset(name: str) -> bool:

@@ -13,7 +13,6 @@ from fanalinux.core.persistence import load_json_dict, save_json_dict
 
 REPO = "DavideDonadio/fanalinux"
 LATEST_URL = f"https://github.com/{REPO}/releases/latest"
-API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 STATE_PATH = os.path.expanduser("~/.config/fanalinux/update_state.json")
 
 

@@ -6,10 +6,12 @@ to stream RPM, gear, speed, ABS, and TC events in real time.
 """
 
 import logging
+import math
 import re
 import select
 import socket
 import struct
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -159,24 +161,15 @@ def lookup_ac_car_max_rpm(car_name: str, library_roots: list[Path] | None = None
     return None
 
 
-def _parse_steer_lock(text: str) -> int | None:
-    """Extract STEER_LOCK (half-range in degrees) from AC car.ini and return
-    full lock-to-lock steering range in degrees (STEER_LOCK * 2)."""
-    m = re.search(r"^\s*STEER_LOCK\s*=\s*([0-9]+(?:\.[0-9]+)?)", text, re.MULTILINE | re.IGNORECASE)
-    if not m:
-        return None
-    full_deg = int(round(float(m.group(1)) * 2.0))
-    return full_deg if 90 <= full_deg <= 2520 else None
-
-
-def lookup_ac_controls_lock() -> int | None:
+def lookup_ac_controls_lock(library_roots: list[Path] | None = None) -> int | None:
     """Read Assetto Corsa's configured wheel range ([STEER] LOCK= in controls.ini).
     AC expects the wheelbase SEN to match this value for 1:1 steering; per-car
     soft-lock is computed by AC itself relative to it."""
+    roots = library_roots if library_roots is not None else _steam_library_roots()
     candidates = [
         root / "steamapps" / "compatdata" / "244210" / "pfx" / "drive_c"
         / "users" / "steamuser" / "Documents" / "Assetto Corsa" / "cfg" / "controls.ini"
-        for root in _steam_library_roots()
+        for root in roots
     ]
     best_path: Path | None = None
     best_mtime = -1.0
@@ -205,40 +198,12 @@ def lookup_ac_controls_lock() -> int | None:
     return None
 
 
-def lookup_ac_car_steer_lock(car_name: str, library_roots: list[Path] | None = None) -> int | None:
-    """Look up an AC car's full steering lock (degrees) from data/car.ini or data.acd."""
-    if not car_name or "/" in car_name or "\\" in car_name or ".." in car_name:
-        return None
-    roots = library_roots if library_roots is not None else _steam_library_roots()
-    for root in roots:
-        car_dir = root / "steamapps" / "common" / "assettocorsa" / "content" / "cars" / car_name
-        car_ini = car_dir / "data" / "car.ini"
-        if car_ini.is_file():
-            try:
-                deg = _parse_steer_lock(car_ini.read_text(encoding="utf-8", errors="ignore"))
-                if deg is not None:
-                    return deg
-            except Exception as e:
-                logger.debug(f"Could not read AC car.ini for {car_name}: {e}")
-
-        acd_path = car_dir / "data.acd"
-        if acd_path.is_file():
-            text = _read_acd_text(acd_path, car_name, "car.ini")
-            if text:
-                deg = _parse_steer_lock(text)
-                if deg is not None:
-                    return deg
-    return None
-
-
 def decode_ac_handshake_car(resp: bytes) -> str:
     """Decode carName (wchar_t[50] = 100 bytes UTF-16LE) from AC handshake response.
     AC terminates handshake strings with '%' as well as NUL."""
-    if len(resp) < 2:
+    if len(resp) < 100 or parse_ac_packet(resp) is not None:
         return ""
     raw = resp[:100]
-    if len(raw) % 2 == 1:
-        raw = raw[:-1]
     try:
         name = raw.decode("utf-16-le", errors="ignore").split("\x00", 1)[0].split("%", 1)[0].strip()
     except Exception:
@@ -252,13 +217,15 @@ def parse_ac_packet(data: bytes) -> dict | None:
     if not data or not (320 <= len(data) <= 400 and data[0] == ord('a')):
         return None
     try:
+        raw_speed = float(struct.unpack("<f", data[8:12])[0])
+        raw_rpm = float(struct.unpack("<f", data[68:72])[0])
         return {
-            "speed_kmh": float(struct.unpack("<f", data[8:12])[0]),
+            "speed_kmh": max(0.0, raw_speed) if math.isfinite(raw_speed) else 0.0,
             "abs_active": bool(data[21]),
             "tc_active": bool(data[22]),
-            "rpm": int(struct.unpack("<f", data[68:72])[0]),
+            "rpm": max(0, int(raw_rpm)) if math.isfinite(raw_rpm) else 0,
             # Gear: 0 = R, 1 = N, 2 = 1st, 3 = 2nd...
-            "gear": int.from_bytes(data[76:80], byteorder="little") - 1,
+            "gear": struct.unpack_from("<i", data, 76)[0] - 1,
             "steer_angle": float(struct.unpack_from("<f", data, 72)[0]),
             "wheel_speed": tuple(struct.unpack_from("<4f", data, 84)),
             "wheel_slip": tuple(struct.unpack_from("<4f", data, 132)),
@@ -274,7 +241,6 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
 
     HANDSHAKE = 0
     SUBSCRIBE_UPDATE = 1
-    SUBSCRIBE_SPOT = 2
     DISMISS = 3
 
     def __init__(self,
@@ -287,15 +253,14 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
         self._sock: socket.socket | None = None
 
     def stop(self):
-        """Stop telemetry thread and send dismiss packet."""
-        if self._sock:
+        """Stop telemetry thread first, then send dismiss and close any remaining socket."""
+        super().stop()
+        sock = self._sock
+        if sock:
             try:
                 self._send_command(self.DISMISS)
             except Exception:
                 pass
-        super().stop()
-        sock = self._sock
-        if sock:
             try:
                 sock.close()
             except Exception:
@@ -323,30 +288,41 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
                 self._sock.setblocking(False)
 
                 # Attempt handshake loop
+                last_hs_sent = 0.0
                 while self._running:
-                    self._send_command(self.HANDSHAKE)
-                    r, _, _ = select.select([self._sock], [], [], 1.5)
+                    now = time.monotonic()
+                    if now - last_hs_sent >= 1.0:
+                        self._send_command(self.HANDSHAKE)
+                        last_hs_sent = now
+                    r, _, _ = select.select([self._sock], [], [], 0.5)
                     if r:
                         resp = self._sock.recv(2048)
-                        if len(resp) >= 50:
-                            car_str = decode_ac_handshake_car(resp)
-                            if car_str:
-                                self.car_name = car_str
-                                car_max = lookup_ac_car_max_rpm(car_str)
-                                self.max_rpm = car_max if car_max else self.default_max_rpm
-                                cfg_lock = lookup_ac_controls_lock()
-                                self.steer_lock_deg = cfg_lock if cfg_lock else 0
-                                logger.info(
-                                    f"Connected to Assetto Corsa session: Car={self.car_name}"
-                                    + (f" (max_rpm={car_max})" if car_max else "")
-                                    + (f" (controls_lock={cfg_lock}°)" if cfg_lock else "")
-                                )
-                                if self.on_car_detected:
-                                    self.on_car_detected(self.car_name)
+                        # handshakerResponse is 408 bytes with identifier=4242 at offset 200;
+                        # skip stray RTCarUpdate (328B) / RTLap (212B) packets.
+                        if len(resp) < 408 or struct.unpack_from("<i", resp, 200)[0] != 4242:
+                            continue
+                        car_str = decode_ac_handshake_car(resp)
+                        if car_str:
+                            self.car_name = car_str
+                            car_max = lookup_ac_car_max_rpm(car_str)
+                            if car_max:
+                                self.max_rpm = car_max
+                                self.has_authoritative_max = True
+                            else:
+                                self.max_rpm = self.default_max_rpm
+                                self.has_authoritative_max = False
+                            cfg_lock = lookup_ac_controls_lock()
+                            self.steer_lock_deg = cfg_lock if cfg_lock else 0
+                            logger.info(
+                                f"Connected to Assetto Corsa session: Car={self.car_name}"
+                                + (f" (max_rpm={car_max})" if car_max else "")
+                                + (f" (controls_lock={cfg_lock}°)" if cfg_lock else "")
+                            )
+                            if self.on_car_detected:
+                                self.on_car_detected(self.car_name)
                         self._send_command(self.SUBSCRIBE_UPDATE)
                         self.is_connected = True
                         break
-                    self._stop_event.wait(1.0)
 
                 # Stream packets loop
                 timeout_count = 0
@@ -360,10 +336,10 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
                             break
                         continue
 
-                    timeout_count = 0
                     data = self._sock.recv(2048)
                     parsed = parse_ac_packet(data)
                     if parsed is not None:
+                        timeout_count = 0
                         self._dispatch_telemetry(
                             parsed["rpm"], parsed["gear"], parsed["speed_kmh"],
                             parsed["abs_active"], parsed["tc_active"],
@@ -372,6 +348,12 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
                             suspension=parsed["suspension"],
                             steer_angle=parsed["steer_angle"],
                         )
+                    else:
+                        timeout_count += 1
+                        if timeout_count > 6:
+                            logger.info("Assetto Corsa session ended or timed out")
+                            self.is_connected = False
+                            break
 
             except Exception as e:
                 if self._running:
@@ -380,6 +362,8 @@ class AssettoCorsaTelemetry(BaseTelemetryClient):
                 self._stop_event.wait(2.0)
             finally:
                 if self._sock:
+                    if not self._running:
+                        self._send_command(self.DISMISS)
                     try:
                         self._sock.close()
                     except Exception:

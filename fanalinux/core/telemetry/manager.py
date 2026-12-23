@@ -62,9 +62,12 @@ class TelemetryManager:
         self._last_flag_state = None
         self._last_rev_colors = None
         self._limiter_strobe = False
+        self._last_strobe_at = 0.0
         self._stream_was_alive = False
         self._last_frame_at = 0.0
         self._auto_sen_applied = 0
+        self._prev_rpm = None
+        self._prev_gear_for_rpm = None
 
     def _get_client(self, telem_type: str):
         if telem_type not in self._clients:
@@ -81,6 +84,9 @@ class TelemetryManager:
         self._last_speed_txt = None
         self._last_flag_state = None
         self._last_rev_colors = None
+        self._limiter_strobe = False
+        self._last_strobe_at = 0.0
+        self._auto_sen_applied = 0
         try:
             self.dynamic_ffb_engine.invalidate_cache()
         except Exception:
@@ -111,6 +117,12 @@ class TelemetryManager:
                 self.dynamic_ffb_engine.reset()
             except Exception:
                 pass
+            if getattr(self, "_auto_sen_applied", 0) and getattr(self.device, "sen_auto", False):
+                try:
+                    self.device.set_sen(0, preserve_auto=True)
+                except Exception:
+                    pass
+            self._auto_sen_applied = 0
         self._stream_was_alive = alive
 
     @property
@@ -122,43 +134,65 @@ class TelemetryManager:
         return bool(self.enabled or (self.active_client and getattr(self.active_client, "is_running", False)))
 
     def start(self, telemetry_type: str | None = None):
-        self.enabled = True
-        self._last_gear = None
-        self._last_speed_txt = None
-        self._last_flag_state = None
-        self._last_rev_colors = None
-
         target_type = telemetry_type or self.active_telemetry_type or "ac_udp"
-        # Stop previous client whenever type differs to free ports (e.g. 20777)
-        if self.active_client and self.active_telemetry_type != target_type:
+        switching_type = self.active_telemetry_type != target_type
+
+        # Stop previous client BEFORE enabling to free ports (e.g. 20777) and avoid races
+        if self.active_client and switching_type:
             try:
                 self.active_client.stop()
             except Exception:
                 pass
+            if self._auto_sen_applied and getattr(self.device, "sen_auto", False):
+                try:
+                    self.device.set_sen(0, preserve_auto=True)
+                except Exception:
+                    pass
+            self._auto_sen_applied = 0
+
+        self._last_gear = None
+        self._last_speed_txt = None
+        self._last_flag_state = None
+        self._last_rev_colors = None
+        self._limiter_strobe = False
+        self._last_strobe_at = 0.0
+        self.peak_rpm_seen = 0
+        self._prev_rpm = None
+        self._prev_gear_for_rpm = None
 
         self.active_telemetry_type = target_type
         self.active_client = self._get_client(target_type)
+        if self.auto_detect_rpm:
+            default_max = getattr(self.active_client, "default_max_rpm", None)
+            self.max_rpm = int(default_max) if isinstance(default_max, (int, float)) and default_max >= 500 else 6500
+        self.enabled = True
         self.active_client.start()
         self.haptic_engine.start()
 
     def stop(self):
         self.enabled = False
+        self._stream_was_alive = False
         self._last_gear = None
         self._last_speed_txt = None
         self._last_flag_state = None
         self._last_rev_colors = None
+        self._limiter_strobe = False
+        self._last_strobe_at = 0.0
+        # Stop all instantiated clients FIRST so no worker frame can re-apply SEN or outputs
+        for client in self._clients.values():
+            try:
+                client.stop()
+            except Exception:
+                pass
         if self._auto_sen_applied and getattr(self.device, "sen_auto", False):
             try:
                 self.device.set_sen(0, preserve_auto=True)
             except Exception:
                 pass
         self._auto_sen_applied = 0
-        # Stop all instantiated clients to prevent socket leaks / port conflicts
-        for client in self._clients.values():
-            try:
-                client.stop()
-            except Exception:
-                pass
+        self.peak_rpm_seen = 0
+        self._prev_rpm = None
+        self._prev_gear_for_rpm = None
         self.haptic_engine.stop()
         self.dynamic_ffb_engine.reset()
         if self.device and self.device.connected:
@@ -198,9 +232,12 @@ class TelemetryManager:
     def set_car_name(self, car_name: str):
         """Reset peak RPM tracking when switching cars so auto-learn adapts cleanly."""
         self.peak_rpm_seen = 0
-        self._auto_sen_applied = 0
+        self._prev_rpm = None
+        self._prev_gear_for_rpm = None
         if getattr(self, "auto_detect_rpm", True):
-            self.max_rpm = 6500
+            client = getattr(self, "active_client", None)
+            default_max = getattr(client, "default_max_rpm", None) if client is not None else None
+            self.max_rpm = int(default_max) if isinstance(default_max, (int, float)) and default_max >= 500 else 6500
 
     def _handle_telemetry(self, rpm: int, gear: int, speed_kmh: float, abs_active: bool, tc_active: bool,
                           wheel_slip=(0.0, 0.0, 0.0, 0.0),
@@ -227,21 +264,37 @@ class TelemetryManager:
                             logger.info(f"Auto-SEN: set wheelbase range to {target_sen}° for car")
                     except Exception as e:
                         logger.debug(f"Auto-SEN update skipped: {e}")
+            elif car_lock == 0 and getattr(self, "_auto_sen_applied", 0) != 0:
+                try:
+                    self.device.set_sen(0, preserve_auto=True)
+                except Exception as e:
+                    logger.debug(f"Auto-SEN restore skipped: {e}")
+                self._auto_sen_applied = 0
         client_max_rpm = getattr(client, "max_rpm", 0) if client is not None else 0
         client_default_max = getattr(client, "default_max_rpm", None) if client is not None else None
+        client_auth_flag = getattr(client, "has_authoritative_max", False) if client is not None else False
         has_authoritative_max = bool(
-            (client_max_rpm and client_max_rpm > 0 and client_max_rpm != client_default_max)
+            (isinstance(client_auth_flag, bool) and client_auth_flag and client_max_rpm and client_max_rpm > 0)
+            or (client_max_rpm and client_max_rpm > 0 and client_max_rpm != client_default_max)
             or (client_max_rpm and 500 <= client_max_rpm < 3000)
         )
 
         # Adaptive Peak Tracking: learns the car's actual rev ceiling live when
         # the sim/car doesn't report max_rpm, and expands upward if a car ever
-        # legitimately revs past a seeded max_rpm in a forward gear.
+        # legitimately revs past the baseline in a forward gear.
         prev_rpm = getattr(self, "_prev_rpm", None)
         prev_gear = getattr(self, "_prev_gear_for_rpm", None)
         self._prev_rpm = rpm
         self._prev_gear_for_rpm = gear
         if self.auto_detect_rpm:
+            if (
+                not has_authoritative_max
+                and isinstance(client_default_max, (int, float))
+                and client_default_max >= 500
+                and self.peak_rpm_seen == 0
+                and self.max_rpm < int(client_default_max)
+            ):
+                self.max_rpm = int(client_default_max)
             now = time.monotonic()
             dt = max(0.001, now - getattr(self, "_last_rpm_at", now))
             self._last_rpm_at = now
@@ -250,7 +303,7 @@ class TelemetryManager:
                 climb_ok = (prev_rpm is None) or (rpm - prev_rpm <= allowed_jump)
                 if rpm > self.peak_rpm_seen and climb_ok:
                     self.peak_rpm_seen = rpm
-                    if self.peak_rpm_seen > 4000 and not has_authoritative_max:
+                    if self.peak_rpm_seen > self.max_rpm and not has_authoritative_max:
                         self.max_rpm = self.peak_rpm_seen
 
         # 1. Update OLED Display
@@ -292,15 +345,22 @@ class TelemetryManager:
         ]
 
         if pct >= end_ratio:
-            # Shift limit reached: Strobe all blue/white
-            self._limiter_strobe = not self._limiter_strobe
+            # Shift limit reached: Strobe all blue/white at ~12 Hz instead of every telemetry frame
+            now_strobe = time.monotonic()
+            if (now_strobe - getattr(self, "_last_strobe_at", 0.0)) >= 0.08:
+                self._limiter_strobe = not self._limiter_strobe
+                self._last_strobe_at = now_strobe
             active_colors = [(0, 150, 255)] * 9 if self._limiter_strobe else [(0, 0, 0)] * 9
         elif pct >= start_ratio:
+            self._limiter_strobe = False
+            self._last_strobe_at = 0.0
             # Map start_ratio..end_ratio evenly across all 9 LEDs (1..9)
             active_count = int(((pct - start_ratio) / (end_ratio - start_ratio)) * 9) + 1
             active_count = max(1, min(9, active_count))
             active_colors = colors[:active_count] + [(0, 0, 0)] * (9 - active_count)
         else:
+            self._limiter_strobe = False
+            self._last_strobe_at = 0.0
             active_colors = [(0, 0, 0)] * 9
 
         rev_colors = tuple(active_colors)

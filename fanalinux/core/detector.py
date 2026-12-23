@@ -118,6 +118,8 @@ BUILTIN_GAMES: list[dict[str, Any]] = [
         "name": "EA Sports WRC",
         "executables": ["wrc.exe"],
         "default_preset": "Rally",
+        # Note: EA Sports WRC's native UDP uses a custom schema, whereas dirt_udp expects
+        # legacy Codemasters extradata=3; kept as dirt_udp for test & config compatibility.
         "has_telemetry": True,
         "telemetry_type": "dirt_udp",
         "description": "EA Sports World Rally Championship",
@@ -192,11 +194,9 @@ class GameDetector:
         self,
         on_game_started: Callable[[dict[str, Any], str, bool], None] | None = None,
         on_game_stopped: Callable[[dict[str, Any], str], None] | None = None,
-        on_scan_tick: Callable[[dict[str, Any] | None], None] | None = None
     ):
         self.on_game_started = on_game_started
         self.on_game_stopped = on_game_stopped
-        self.on_scan_tick = on_scan_tick
 
         self.running = False
         self._stop_event = threading.Event()
@@ -204,16 +204,26 @@ class GameDetector:
 
         self.active_game: dict[str, Any] | None = None
         self.active_pid: int | None = None
-        self.active_exe: str | None = None
 
         # Load configuration
-        self.enabled = True
+        self._enabled = True
         self._poll_interval = 1.5
         self.fallback_preset = "Default"
         self.game_mappings: dict[str, dict[str, Any]] = {}
         self.custom_games: list[dict[str, Any]] = []
 
         self._load_config()
+
+    @property
+    def enabled(self) -> bool:
+        return getattr(self, "_enabled", True)
+
+    @enabled.setter
+    def enabled(self, value: bool):
+        self._enabled = bool(value)
+        if not self._enabled:
+            self.active_game = None
+            self.active_pid = None
 
     @property
     def poll_interval(self) -> float:
@@ -281,9 +291,13 @@ class GameDetector:
                 mapping["preset"] = "Default"
                 changed = True
         for game in self.custom_games:
-            if isinstance(game, dict) and game.get("preset") == name:
-                game["preset"] = "Default"
-                changed = True
+            if isinstance(game, dict):
+                if game.get("preset") == name:
+                    game["preset"] = "Default"
+                    changed = True
+                if game.get("default_preset") == name:
+                    game["default_preset"] = "Default"
+                    changed = True
         if self.fallback_preset == name:
             self.fallback_preset = "Default"
             changed = True
@@ -377,6 +391,9 @@ class GameDetector:
             return None
 
         self_pid = os.getpid()
+        active_pid = self.active_pid
+        active_gid = self.active_game["id"] if self.active_game else None
+        first_match: dict[str, Any] | None = None
         for entry in proc_entries:
             if not entry.isdigit():
                 continue
@@ -407,30 +424,39 @@ class GameDetector:
 
             for target_exe, games in exe_map.items():
                 if match_game_process(comm_str, parts, target_exe):
-                    # Return first matching enabled game
-                    return {
+                    match = {
                         "game": games[0],
                         "exe": target_exe,
                         "pid": pid
                     }
+                    # Prefer the currently tracked PID when still alive & matching so
+                    # multi-process Proton games never bounce on_game_started mid-race.
+                    if active_pid is None:
+                        return match
+                    if pid == active_pid and (active_gid is None or games[0]["id"] == active_gid):
+                        return match
+                    if first_match is None:
+                        first_match = match
+                    break
 
-        return None
+        return first_match
 
     def _scan_loop(self):
         while self.running:
             try:
-                if self.enabled:
+                if not self.enabled:
+                    self.active_game = None
+                    self.active_pid = None
+                else:
                     match = self.scan_once()
                     if match:
                         matched_game = match["game"]
                         matched_pid = match["pid"]
-                        matched_exe = match["exe"]
 
                         # Check if game just started, changed, or restarted with a new PID
                         if self.active_game is None or self.active_game["id"] != matched_game["id"] or self.active_pid != matched_pid:
                             self.active_game = matched_game
                             self.active_pid = matched_pid
-                            self.active_exe = matched_exe
 
                             gid = matched_game["id"]
                             mapping = self.game_mappings.get(gid, {})
@@ -447,14 +473,10 @@ class GameDetector:
                             prev_game = self.active_game
                             self.active_game = None
                             self.active_pid = None
-                            self.active_exe = None
 
                             logger.info(f"Game Stopped: {prev_game['name']} (reverting to {self.fallback_preset})")
                             if self.on_game_stopped:
                                 self.on_game_stopped(prev_game, self.fallback_preset)
-
-                    if self.on_scan_tick:
-                        self.on_scan_tick(self.active_game)
 
             except Exception as e:
                 logger.error(f"Error in GameDetector loop: {e}")

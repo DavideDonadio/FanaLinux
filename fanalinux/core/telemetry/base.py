@@ -35,6 +35,7 @@ class BaseTelemetryClient:
         self.on_car_detected = on_car_detected
         self.default_max_rpm = default_max_rpm
         self.max_rpm = default_max_rpm
+        self.has_authoritative_max = False
         self.steer_lock_deg = 0
         self.car_name = "Unknown"
         self._running = False
@@ -121,6 +122,10 @@ class BaseTelemetryClient:
             else:
                 self._thread = None
         self.is_connected = False
+        self.car_name = "Unknown"
+        self.max_rpm = self.default_max_rpm
+        self.steer_lock_deg = 0
+        self.has_authoritative_max = False
         logger.info(f"{self.__class__.__name__} stopped")
 
     def _worker(self):

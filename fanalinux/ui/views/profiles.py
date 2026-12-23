@@ -30,7 +30,6 @@ class ProfilesView(Adw.PreferencesPage):
     ):
         super().__init__()
         self.device = device
-        self.telemetry_mgr = telemetry_mgr
         self.detector = detector
         self.on_toast_requested = on_toast_requested
         self.on_preset_applied = on_preset_applied
@@ -220,7 +219,7 @@ class ProfilesView(Adw.PreferencesPage):
         installed, detail = self._pulse_status(self.PULSE_IDS[gid])
         if not ok:
             detail = message
-        elif not installed:
+        elif installed is False:
             detail = ("No Linux telemetry without it — install to unlock gear, RPM, "
                       "speed and rev LEDs on your wheel.")
         row.set_subtitle(self.PULSE_SUBTITLE_PREFIX + GLib.markup_escape_text(detail))
@@ -235,7 +234,7 @@ class ProfilesView(Adw.PreferencesPage):
             install_btn.set_label("Reinstall plugin" if installed else "Install telemetry plugin")
         uninstall_btn = getattr(row, "_uninstall_btn", None)
         if uninstall_btn is not None:
-            uninstall_btn.set_visible(installed)
+            uninstall_btn.set_visible(bool(installed))
         expander._pulse_installed = installed
         self._toast(message)
         return False
@@ -306,7 +305,7 @@ class ProfilesView(Adw.PreferencesPage):
             plug_btn.set_label("Reinstall plugin" if installed else "Install telemetry plugin")
         uninstall_btn = getattr(row, "_uninstall_btn", None)
         if uninstall_btn is not None:
-            uninstall_btn.set_visible(installed)
+            uninstall_btn.set_visible(bool(installed))
         expander._pulse_installed = installed
         self._toast(message)
         return False
@@ -403,55 +402,53 @@ class ProfilesView(Adw.PreferencesPage):
 
         # Every expander game gets a preset: tuning applies over hidraw
         # whether or not a telemetry feed exists. (Only flat rows lack one.)
-        if supported or gid in self.FEEDLESS_IDS:
-            # Assigned Tuning Preset Dropdown
-            preset_row = Adw.ActionRow()
-            preset_row.set_title("Assigned Hardware Preset")
-            preset_row.set_subtitle("Tuning profile flashed to CSL DD when game starts")
+        preset_row = Adw.ActionRow()
+        preset_row.set_title("Assigned Hardware Preset")
+        preset_row.set_subtitle("Tuning profile flashed to wheelbase when game starts")
 
-            preset_dd = Gtk.DropDown.new_from_strings(presets)
-            preset_dd.set_valign(Gtk.Align.CENTER)
-            preset_dd.set_size_request(200, -1)
-            self._select_dropdown_text(preset_dd, current_preset)
+        preset_dd = Gtk.DropDown.new_from_strings(presets)
+        preset_dd.set_valign(Gtk.Align.CENTER)
+        preset_dd.set_size_request(200, -1)
+        self._select_dropdown_text(preset_dd, current_preset)
 
-            def _on_preset_picked(dd, param, g_id=gid, exp=expander):
-                if self._refreshing:
-                    return
-                idx = dd.get_selected()
-                if idx != Gtk.INVALID_LIST_POSITION:
-                    chosen = dd.get_model().get_string(idx)
-                    if chosen is not None:
-                        self.detector.game_mappings.setdefault(g_id, {})["preset"] = chosen
-                        self.detector.save_config()
-                        exp.set_subtitle(self._expander_subtitle(g_id, chosen))
+        def _on_preset_picked(dd, param, g_id=gid, exp=expander):
+            if self._refreshing:
+                return
+            idx = dd.get_selected()
+            if idx != Gtk.INVALID_LIST_POSITION:
+                chosen = dd.get_model().get_string(idx)
+                if chosen is not None:
+                    self.detector.game_mappings.setdefault(g_id, {})["preset"] = chosen
+                    self.detector.save_config()
+                    exp.set_subtitle(self._expander_subtitle(g_id, chosen))
 
-            preset_dd.connect("notify::selected", _on_preset_picked)
-            preset_row.add_suffix(preset_dd)
-            self._preset_dropdowns.append((preset_dd, gid, game.get("default_preset", "Default"), expander))
+        preset_dd.connect("notify::selected", _on_preset_picked)
+        preset_row.add_suffix(preset_dd)
+        self._preset_dropdowns.append((preset_dd, gid, game.get("default_preset", "Default"), expander))
 
-            # Apply Immediately Button
-            apply_btn = Gtk.Button(label="Apply Preset Now")
-            apply_btn.set_valign(Gtk.Align.CENTER)
+        # Apply Immediately Button
+        apply_btn = Gtk.Button(label="Apply Preset Now")
+        apply_btn.set_valign(Gtk.Align.CENTER)
 
-            def _on_apply_preset(btn, g_id=gid, dd=preset_dd):
-                idx = dd.get_selected()
-                if idx != Gtk.INVALID_LIST_POSITION:
-                    chosen = dd.get_model().get_string(idx)
-                    if chosen is not None:
-                        profile = load_preset(chosen)
-                        if profile and self.device and self.device.connected:
-                            self.device.apply_tuning_profile(profile)
-                            if self.on_toast_requested:
-                                self.on_toast_requested(f"Applied preset '{chosen}' to wheelbase!")
-                            if self.on_preset_applied:
-                                self.on_preset_applied(chosen)
-                        elif not self.device or not self.device.connected:
-                            if self.on_toast_requested:
-                                self.on_toast_requested("Device not connected!")
+        def _on_apply_preset(btn, g_id=gid, dd=preset_dd):
+            idx = dd.get_selected()
+            if idx != Gtk.INVALID_LIST_POSITION:
+                chosen = dd.get_model().get_string(idx)
+                if chosen is not None:
+                    profile = load_preset(chosen)
+                    if profile and self.device and self.device.connected:
+                        self.device.apply_tuning_profile(profile)
+                        if self.on_toast_requested:
+                            self.on_toast_requested(f"Applied preset '{chosen}' to wheelbase!")
+                        if self.on_preset_applied:
+                            self.on_preset_applied(chosen)
+                    elif not self.device or not self.device.connected:
+                        if self.on_toast_requested:
+                            self.on_toast_requested("Device not connected!")
 
-            apply_btn.connect("clicked", _on_apply_preset)
-            preset_row.add_suffix(apply_btn)
-            expander.add_row(preset_row)
+        apply_btn.connect("clicked", _on_apply_preset)
+        preset_row.add_suffix(apply_btn)
+        expander.add_row(preset_row)
 
         # Telemetry row (if game supports telemetry)
         if game.get("has_telemetry", False):
@@ -490,7 +487,7 @@ class ProfilesView(Adw.PreferencesPage):
             _installed, detail = self._pulse_status(self.PULSE_IDS[gid])
             plug_row = Adw.ActionRow()
             plug_row.set_title("isiMotor Pulse Telemetry Plugin")
-            if not expander._pulse_installed:
+            if expander._pulse_installed is False:
                 detail = ("No Linux telemetry without it — install to unlock gear, RPM, "
                           "speed and rev LEDs on your wheel.")
             plug_row.set_subtitle(self.PULSE_SUBTITLE_PREFIX + GLib.markup_escape_text(detail))
@@ -505,7 +502,7 @@ class ProfilesView(Adw.PreferencesPage):
             uninstall_btn = Gtk.Button(label="Uninstall")
             uninstall_btn.set_valign(Gtk.Align.CENTER)
             uninstall_btn.connect("clicked", self._on_uninstall_pulse, gid, expander, plug_row)
-            uninstall_btn.set_visible(expander._pulse_installed)
+            uninstall_btn.set_visible(bool(expander._pulse_installed))
             plug_row.add_suffix(uninstall_btn)
             plug_row._uninstall_btn = uninstall_btn
             expander.add_row(plug_row)

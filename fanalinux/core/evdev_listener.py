@@ -30,7 +30,6 @@ EV_KEY = 0x01
 EV_ABS = 0x03
 
 ABS_X = 0x00       # Steering
-ABS_Y = 0x01       # Additional Axis
 ABS_Z = 0x02       # Throttle / Accelerator
 ABS_RZ = 0x05      # Brake
 ABS_THROTTLE = 0x06 # Clutch / Aux
@@ -137,7 +136,8 @@ class EvdevListener:
         # Steering Calibration Offset (Persistent)
         self.calibration: CalibrationSettings = load_calibration_settings()
         self.center_raw: int = self.calibration.center_raw
-        self.last_raw_steering: int = self.center_raw
+        self._hat_x: int = 0
+        self._hat_y: int = 0
 
     def set_center_raw(self, raw_val: int):
         """Set the calibrated center position and persist to disk."""
@@ -223,6 +223,8 @@ class EvdevListener:
                 except Exception:
                     pass
 
+            self._hat_x = 0
+            self._hat_y = 0
             self._running = True
             self._thread = threading.Thread(target=self._worker, daemon=True)
             self._thread.start()
@@ -243,6 +245,8 @@ class EvdevListener:
         """Stop the background polling thread."""
         self._running = False
         self.device_node = None
+        self._hat_x = 0
+        self._hat_y = 0
         if self._thread:
             self._thread.join(timeout=1.0)
             self._thread = None
@@ -271,6 +275,14 @@ class EvdevListener:
                 self._close_fd()
                 break
 
+            if not raw:
+                if self._running:
+                    logger.info("Evdev device reached EOF; disconnecting.")
+                self._running = False
+                self.device_node = None
+                self._close_fd()
+                break
+
             for i in range(0, len(raw), EVENT_SIZE):
                 chunk = raw[i:i + EVENT_SIZE]
                 if len(chunk) == EVENT_SIZE:
@@ -292,7 +304,6 @@ class EvdevListener:
     def _process_event(self, etype: int, code: int, value: int):
         if etype == EV_ABS:
             if code == ABS_X and self.on_steering:
-                self.last_raw_steering = value
                 # Normalize each side of center against the probed axis range
                 # so off-midpoint centers and non-64k axes stay symmetric.
                 ranges = getattr(self, "_axis_ranges", {})

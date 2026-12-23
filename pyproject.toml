@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fanalinux"
-version = "1.0.6"
+version = "1.0.7"
 description = "Native Linux Control Panel and Telemetry Suite for Fanatec Hardware"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,7 +28,6 @@ classifiers = [
     "Topic :: Games/Entertainment :: Simulation",
 ]
 dependencies = [
-    "hidapi>=0.14.0",
     "evdev>=1.7.0",
     "pyzmq>=25.0",
     "flatbuffers>=23.5.26",
@@ -49,4 +48,4 @@ where = ["."]
 include = ["fanalinux*"]
 
 [tool.setuptools.package-data]
-fanalinux = ["ui/*.css", "resources/icons/*", "resources/rims/*", "resources/bases/*", "resources/pedals/*", "core/telemetry/*.json"]
+fanalinux = ["ui/*.css", "resources/icons/*", "resources/rims/*", "resources/bases/*", "resources/pedals/*"]

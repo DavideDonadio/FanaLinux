@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from gi.repository import Adw, Gtk
 
+from fanalinux.core.hardware import get_base_info
 from fanalinux.core.presets import (
     init_default_presets,
     list_presets,
@@ -281,14 +282,22 @@ class TuningView(Adw.PreferencesPage):
                     return "Auto"
                 return f"{int(v)}{meta['unit']}"
 
+            prev_sen = [int(current_val)]
+
             def _on_val_changed(raw_v):
                 raw_v = int(raw_v)
                 if param_id == "sen":
-                    # Snap 1..89 to 0 (Auto) if < 45, else 90
                     if 0 < raw_v < 90:
-                        raw_v = 0 if raw_v < 45 else 90
-                        val_adj.set_value(raw_v)
+                        if prev_sen[0] <= 0:
+                            snapped = 90
+                        elif prev_sen[0] >= 90:
+                            snapped = 0
+                        else:
+                            snapped = 0 if raw_v < 45 else 90
+                        prev_sen[0] = snapped
+                        val_adj.set_value(snapped)
                         return
+                    prev_sen[0] = raw_v
                     if raw_v <= 0:
                         val_lbl.set_text("Auto")
                         return
@@ -403,10 +412,11 @@ class TuningView(Adw.PreferencesPage):
         model = self.preset_dropdown.get_model()
         curr_text = model.get_string(curr_idx) if (model and 0 <= curr_idx < model.get_n_items()) else "Default"
         self.preset_dropdown.set_model(Gtk.StringList.new(presets))
-        # Reselect
-        for i, name in enumerate(presets):
-            if name == curr_text or name == self.preset_entry.get_text().strip():
-                self.preset_dropdown.set_selected(i)
+        # Reselect: prefer the newly saved/entered preset name, then previous selection
+        entry_text = self.preset_entry.get_text().strip()
+        for target in (entry_text, curr_text):
+            if target and target in presets:
+                self.preset_dropdown.set_selected(presets.index(target))
                 break
 
     def _on_reset_defaults(self, btn):
@@ -459,7 +469,11 @@ class TuningView(Adw.PreferencesPage):
             self.device.apply_tuning_profile(self.profile)
             self._clear_dirty()
             if self.on_toast_requested:
-                self.on_toast_requested(f"Tuning parameters written to CSL DD (Slot {self.profile.slot})!")
+                sys_info = getattr(self.device, "system_info", None)
+                base_type = sys_info.get("base_type") if isinstance(sys_info, dict) else None
+                pid = getattr(self.device, "product_id", None)
+                base_name = get_base_info(pid, base_type=base_type)["name"] if isinstance(pid, int) else "wheelbase"
+                self.on_toast_requested(f"Tuning parameters written to {base_name} (Slot {self.profile.slot})!")
         else:
             if self.on_toast_requested:
                 self.on_toast_requested("Device not connected!")

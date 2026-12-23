@@ -18,6 +18,7 @@ from fanalinux.core.detector import GameDetector
 from fanalinux.core.device import FanatecBase, read_rim_fw
 from fanalinux.core import driver_setup
 from fanalinux.core.evdev_listener import EvdevListener, query_ff_effects
+from fanalinux.core.hardware import get_base_info
 from fanalinux.core.pedals import detect_usb_pedals
 from fanalinux.core.presets import load_preset
 from fanalinux.core.telemetry.manager import TelemetryManager
@@ -176,7 +177,15 @@ class MainWindow(Adw.ApplicationWindow):
         self._last_evdev_retry = 0.0
         self.overview_view.set_connection_status(self._hardware_online)
         self.overview_view.set_pedals(detect_usb_pedals())
-        self.overview_view.set_rim_detection(getattr(self.device, "rim", None))
+        module_present = driver_setup.driver_module_present()
+        fw_version = read_rim_fw() if (self.device and self._hardware_online) else None
+        sys_info = getattr(self.device, "system_info", None) if self._hardware_online else None
+        self.overview_view.set_rim_detection(
+            getattr(self.device, "rim", None) if self._hardware_online else None,
+            module_present,
+            fw_version,
+        )
+        self.overview_view.set_system_info(sys_info, self._hardware_online)
         self._hw_check_timer_id = GLib.timeout_add_seconds(1, self._check_hardware_connection)
 
         # Ensure all preference pages utilize the full window width (1040px)
@@ -303,6 +312,15 @@ class MainWindow(Adw.ApplicationWindow):
             self.detector.reconcile_deleted_preset(name)
         self.profiles_view.refresh_preset_lists()
 
+    def _base_display_name(self) -> str:
+        if self.device:
+            sys_info = getattr(self.device, "system_info", None)
+            base_type = sys_info.get("base_type") if isinstance(sys_info, dict) else None
+            pid = getattr(self.device, "product_id", None)
+            if isinstance(pid, int):
+                return get_base_info(pid, base_type=base_type)["name"]
+        return "Fanatec wheelbase"
+
     def _check_hardware_connection(self) -> bool:
         """Periodic hardware health monitor: handles unplug and hotplug reconnect."""
         was_online = self._hardware_online
@@ -311,6 +329,27 @@ class MainWindow(Adw.ApplicationWindow):
         self.overview_view.set_pedals(detect_usb_pedals())
         if self.device and self._hardware_online:
             self.device.refresh_rim()
+
+        if was_online != is_online:
+            self.telemetry_mgr.invalidate_output_caches()
+            self.overview_view.set_connection_status(is_online)
+            if is_online:
+                if not self.evdev_listener.is_running():
+                    self.evdev_listener.start()
+                    self.calibration_view.set_evdev_listener(self.evdev_listener)
+                self._last_evdev_retry = time.monotonic()
+                self.show_toast(f"{self._base_display_name()} connected and online!")
+                # Only re-apply profile if an auto-profile sim session is actively in progress
+                active_game = getattr(self.detector, "active_game", None) if self.detector else None
+                if active_game:
+                    active_profile = getattr(self.tuning_view, "profile", None)
+                    if active_profile and self.device:
+                        logger.info(f"Restoring profile '{active_profile.name}' (Slot {active_profile.slot}) for '{active_game['name']}' after reconnect")
+                        self.device.apply_tuning_profile(active_profile)
+            else:
+                self.evdev_listener.stop()
+                self.calibration_view.on_disconnected()
+                self.show_toast("Fanatec hardware disconnected!")
 
         # Kernel FFB driver: live effects if wheel present, else module presence
         module_present = driver_setup.driver_module_present()
@@ -333,26 +372,6 @@ class MainWindow(Adw.ApplicationWindow):
                     effects = query_ff_effects(node)
         self.overview_view.set_ff_driver(
             effects, is_online, module_present)
-
-        if was_online != is_online:
-            self.telemetry_mgr.invalidate_output_caches()
-            self.overview_view.set_connection_status(is_online)
-            if is_online:
-                if not self.evdev_listener.is_running():
-                    self.evdev_listener.start()
-                    self.calibration_view.set_evdev_listener(self.evdev_listener)
-                self._last_evdev_retry = time.monotonic()
-                self.show_toast("Fanatec CSL DD connected and online!")
-                # Only re-apply profile if an auto-profile sim session is actively in progress
-                active_game = getattr(self.detector, "active_game", None) if self.detector else None
-                if active_game:
-                    active_profile = getattr(self.tuning_view, "profile", None)
-                    if active_profile and self.device:
-                        logger.info(f"Restoring profile '{active_profile.name}' (Slot {active_profile.slot}) for '{active_game['name']}' after reconnect")
-                        self.device.apply_tuning_profile(active_profile)
-            else:
-                self.evdev_listener.stop()
-                self.show_toast("Fanatec hardware disconnected!")
 
         # Watchdog: evdev may have failed to open at startup or its worker
         # may have died while HID stayed healthy. Retry with backoff.
@@ -380,6 +399,7 @@ class MainWindow(Adw.ApplicationWindow):
             if tid is not None:
                 GLib.source_remove(tid)
                 setattr(self, attr, None)
+        self.calibration_view.on_disconnected()
         self.pedals_view.stop()
         if self.detector:
             self.detector.stop()

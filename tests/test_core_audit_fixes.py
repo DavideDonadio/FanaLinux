@@ -34,11 +34,13 @@ class TestDriverSetupFixes(unittest.TestCase):
             subprocess.run(["git", "-C", repo_dir, "commit", "-m", "init"], check=True, capture_output=True)
             subprocess.run(["git", "-C", repo_dir, "tag", "0.3.0"], check=True)
 
+            captured_git = []
             captured_pkexec = []
             real_run = subprocess.run
 
             def fake_run(cmd, *args, **kwargs):
                 if cmd[0] == "git" and len(cmd) > 3 and cmd[3] in ("fetch", "reset"):
+                    captured_git.append(cmd)
                     return SimpleNamespace(returncode=0, stdout="", stderr="")
                 if cmd[0] == "pkexec":
                     captured_pkexec.append(cmd)
@@ -47,13 +49,16 @@ class TestDriverSetupFixes(unittest.TestCase):
 
             with patch.object(driver_setup, "CACHE_DIR", repo_dir), \
                     patch.object(driver_setup, "LOG_PATH", log_path), \
-                    patch.object(driver_setup, "_dkms_versions", side_effect=[["0.2.1", "0.2.2"], ["0.3.0"]]), \
+                    patch.object(driver_setup, "_dkms_versions", side_effect=[["0.2.1", "0.2.2"], ["0.2.2"]]), \
                     patch("shutil.which", return_value="/usr/bin/fake"), \
                     patch("subprocess.run", side_effect=fake_run):
                 ok, _ = driver_setup.run_install(update=False)
 
             self.assertTrue(ok)
             self.assertEqual(len(captured_pkexec), 1)
+            fetch_cmds = [c for c in captured_git if "fetch" in c]
+            self.assertEqual(len(fetch_cmds), 1)
+            self.assertNotIn("--depth", fetch_cmds[0])
             root_cmd = captured_pkexec[0][-1]
             # Root must never run git or copy .git
             self.assertNotIn("git ", root_cmd)
@@ -62,6 +67,9 @@ class TestDriverSetupFixes(unittest.TestCase):
             self.assertIn("tar -xf", root_cmd)
             # Multi-version dkms removals must be independent (|| true per version, chained with ;)
             self.assertIn("(dkms remove -m hid-fanatec -v 0.2.1 --all || true); (dkms remove -m hid-fanatec -v 0.2.2 --all || true)", root_cmd)
+            # Rollback only targets previously installed versions, not broken/uninstalled entries
+            self.assertIn("dkms install -m hid-fanatec -v 0.2.2", root_cmd)
+            self.assertNotIn("dkms install -m hid-fanatec -v 0.2.1", root_cmd)
             # Staged install.sh must have version pinned from tree_version (no .git in stage)
             self.assertIn("version=0.3.0", root_cmd)
             self.assertIn('chmod 755 "$STAGE"', root_cmd)
@@ -120,6 +128,62 @@ class TestDriverSetupFixes(unittest.TestCase):
 
             self.assertFalse(ok)
             self.assertIn("dirty", msg.lower())
+
+    def test_failed_reinstall_with_rollback_never_reports_success(self):
+        from fanalinux.core import driver_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = os.path.join(tmp, "repo")
+            log_path = os.path.join(tmp, "driver-install.log")
+            os.makedirs(repo_dir)
+            subprocess.run(["git", "init", repo_dir], check=True, capture_output=True)
+            subprocess.run(["git", "-C", repo_dir, "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", repo_dir, "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", repo_dir, "remote", "add", "origin", driver_setup.REPO_URL], check=True)
+            with open(os.path.join(repo_dir, "install.sh"), "w") as f:
+                f.write("#!/bin/sh\nexit 1\n")
+            subprocess.run(["git", "-C", repo_dir, "add", "install.sh"], check=True)
+            subprocess.run(["git", "-C", repo_dir, "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", repo_dir, "tag", "0.3.0"], check=True)
+
+            captured_pkexec = []
+            real_run = subprocess.run
+
+            def fake_run(cmd, *args, **kwargs):
+                if cmd[0] == "git" and len(cmd) > 3 and cmd[3] in ("fetch", "reset"):
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                if cmd[0] == "pkexec":
+                    captured_pkexec.append(cmd)
+                    return SimpleNamespace(returncode=1, stdout="build err\nFANALINUX_ROLLBACK\n", stderr="")
+                return real_run(cmd, *args, **kwargs)
+
+            # Reinstall of 0.3.0 fails and rolls back to 0.3.0 (newest of 0.2.9, 0.3.0).
+            # Even though 0.3.0 is back in DKMS after rollback, run_install must return False.
+            with patch.object(driver_setup, "CACHE_DIR", repo_dir), \
+                    patch.object(driver_setup, "LOG_PATH", log_path), \
+                    patch.object(
+                        driver_setup,
+                        "_dkms_versions",
+                        side_effect=[["0.2.8-broken", "0.2.9", "0.3.0"], ["0.2.9", "0.3.0"], ["0.3.0"]],
+                    ), \
+                    patch("shutil.which", return_value="/usr/bin/fake"), \
+                    patch("subprocess.run", side_effect=fake_run):
+                ok, msg = driver_setup.run_install(update=False)
+
+            self.assertFalse(ok)
+            self.assertIn("Previous driver 0.3.0 was restored.", msg)
+            root_cmd = captured_pkexec[0][-1]
+            # Rollback tries newest installed version first and excludes broken/uninstalled
+            self.assertIn("dkms install -m hid-fanatec -v 0.3.0 || dkms install -m hid-fanatec -v 0.2.9", root_cmd)
+            self.assertNotIn("dkms install -m hid-fanatec -v 0.2.8-broken", root_cmd)
+
+    def test_installed_version_picks_highest_semver(self):
+        from fanalinux.core import driver_setup
+
+        driver_setup.invalidate_installed_version()
+        with patch.object(driver_setup, "_dkms_versions", return_value=["0.2.9", "0.2.10", "0.2.3"]):
+            self.assertEqual(driver_setup.installed_version(), "0.2.10")
+        driver_setup.invalidate_installed_version()
 
 
 class TestEvdevListenerFixes(unittest.TestCase):
@@ -530,6 +594,152 @@ class TestCenterCalibrationReport(unittest.TestCase):
                     patch("glob.glob", return_value=[str(sen_file)]):
                 base.refresh_rim()
             self.assertEqual(base.active_sen, 450)
+
+            # Hardware Auto codes (2530 / 1090) sync active_sen back to 900 and sen_auto=True
+            sen_file.write_text("2530\n")
+            with patch.object(dev_mod, "_read_sysfs_rim_id", return_value=None), \
+                    patch("glob.glob", return_value=[str(sen_file)]):
+                base.refresh_rim()
+            self.assertEqual(base.active_sen, 900)
+            self.assertTrue(base.sen_auto)
+
+
+class TestCoreAuditBatch3Fixes(unittest.TestCase):
+    def test_set_sen_disconnected_and_hidraw_failure_and_belt_clamp(self):
+        from fanalinux.core.device import FanatecBase
+        from fanalinux.core.protocol import PID_CLUBSPORT_V25
+        from fanalinux.core.tuning import TuningProfile
+
+        dev = FanatecBase()
+        dev._last_profile = TuningProfile(sen=540)
+        dev.sen_auto = False
+        # Disconnected: fails without mutating sen_auto
+        with patch("fanalinux.core.device.glob.glob", return_value=[]):
+            self.assertFalse(dev.set_sen(0))
+        self.assertFalse(dev.sen_auto)
+
+        # Connected, sysfs missing, hidraw write fails (returns 0): fails without mutating sen_auto
+        dev.connected = True
+        dev.write_report = MagicMock(return_value=0)
+        with patch("fanalinux.core.device.glob.glob", return_value=[]):
+            self.assertFalse(dev.set_sen(0))
+        self.assertFalse(dev.sen_auto)
+
+        # Connected, hidraw write succeeds: returns True and updates sen_auto
+        dev.write_report = MagicMock(return_value=64)
+        with patch("fanalinux.core.device.glob.glob", return_value=[]):
+            self.assertTrue(dev.set_sen(0))
+        self.assertTrue(dev.sen_auto)
+
+        # Belt base clamps max SEN to 1080
+        belt = FanatecBase(product_id=PID_CLUBSPORT_V25)
+        belt.connected = True
+        belt._last_profile = TuningProfile(sen=900)
+        belt.write_report = MagicMock(return_value=64)
+        with patch("fanalinux.core.device.glob.glob", return_value=[]):
+            self.assertTrue(belt.set_sen(1800))
+        self.assertEqual(belt.active_sen, 1080)
+
+    def test_read_system_info_eof_and_disconnect_safety_and_stream_rim_check(self):
+        from fanalinux.core import device as dev_mod
+        from fanalinux.core.device import FanatecBase
+
+        dev = FanatecBase()
+        dev._fd = 0  # fd 0 is valid (must check `is None`, not truthiness)
+        dev.connected = True
+        dev.write_report = MagicMock(return_value=64)
+
+        # EOF (b"") exits loop immediately on first read instead of spinning
+        with patch.object(dev_mod, "select", return_value=([0], [], [])), \
+                patch.object(dev_mod.os, "read", return_value=b"") as mock_read:
+            self.assertIsNone(dev.read_system_info(timeout=0.5))
+        self.assertEqual(mock_read.call_count, 1)
+
+        # Mid-read disconnect / TypeError handled safely
+        def drop_fd(*_args):
+            dev._fd = None
+            return ([0], [], [])
+
+        dev._fd = 5
+        with patch.object(dev_mod, "select", side_effect=drop_fd):
+            self.assertIsNone(dev.read_system_info(timeout=0.5))
+
+        # _read_stream_rim_id rejects non-0x01 report and accepts 0x01 report on fd 0
+        dev._fd = 0
+        bad_pkt = bytes([0xFF] + [0] * 29 + [0x16] + [0] * 33)
+        good_pkt = bytes([0x01] + [0] * 29 + [0x16] + [0] * 33)
+        with patch.object(dev_mod.os, "read", side_effect=[bad_pkt, good_pkt]):
+            self.assertIsNone(dev._read_stream_rim_id())
+            self.assertEqual(dev._read_stream_rim_id(), 0x16)
+
+    def test_disconnect_clears_state_and_aborts_vibration(self):
+        from fanalinux.core.device import FanatecBase
+        from fanalinux.core.tuning import TuningProfile
+
+        dev = FanatecBase()
+        dev.connected = True
+        dev.hidraw_path = "/dev/hidraw0"
+        dev.sen_auto = True
+        dev._last_profile = TuningProfile()
+        dev._abort_vibration = False
+        token_before = dev._vibration_token
+        dev.disconnect()
+        self.assertIsNone(dev.hidraw_path)
+        self.assertFalse(dev.sen_auto)
+        self.assertIsNone(dev._last_profile)
+        self.assertTrue(dev._abort_vibration)
+        self.assertEqual(dev._vibration_token, token_before + 1)
+
+    def test_evdev_listener_eof_exits_and_hat_resets(self):
+        from fanalinux.core import evdev_listener
+        from fanalinux.core.evdev_listener import ABS_HAT0X, ABS_HAT0Y, EV_ABS, EvdevListener
+
+        events = []
+        listener = EvdevListener(on_button=lambda b, p: events.append((b, p)))
+        listener._process_event(EV_ABS, ABS_HAT0X, -1)
+        listener._process_event(EV_ABS, ABS_HAT0Y, 1)
+        self.assertEqual(listener._hat_x, -1)
+        self.assertEqual(listener._hat_y, 1)
+
+        listener.stop()
+        self.assertEqual(listener._hat_x, 0)
+        self.assertEqual(listener._hat_y, 0)
+
+        # EOF breaks worker cleanly and disconnects
+        listener._fd = 42
+        listener.device_node = "/dev/input/event3"
+        listener._running = True
+        with patch.object(evdev_listener.select, "select", return_value=([42], [], [])), \
+                patch.object(evdev_listener.os, "read", return_value=b"") as mock_read, \
+                patch.object(evdev_listener.os, "close") as mock_close:
+            listener._worker()
+        self.assertEqual(mock_read.call_count, 1)
+        self.assertFalse(listener._running)
+        self.assertIsNone(listener._fd)
+        self.assertIsNone(listener.device_node)
+        mock_close.assert_called_once_with(42)
+
+    def test_calibration_from_dict_clamps_and_handles_overflow(self):
+        from fanalinux.core.calibration import CalibrationSettings
+
+        self.assertEqual(CalibrationSettings.from_dict({"center_raw": -50}).center_raw, 0)
+        self.assertEqual(CalibrationSettings.from_dict({"center_raw": 99999}).center_raw, 65535)
+        self.assertEqual(CalibrationSettings.from_dict({"center_raw": float("inf")}).center_raw, 32768)
+        self.assertEqual(CalibrationSettings.from_dict({"center_raw": "1e400"}).center_raw, 32768)
+        self.assertEqual(CalibrationSettings.from_dict({"center_raw": "bad"}).center_raw, 32768)
+
+    def test_presets_seed_marker_omits_failed_writes(self):
+        from fanalinux.core import presets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "presets"
+            with patch.object(presets, "PRESETS_DIR", pdir), \
+                    patch.object(presets, "OLD_PRESETS_DIR", Path(tmp) / "old"), \
+                    patch.object(presets, "save_json_dict", side_effect=lambda p, _d: Path(p).stem != "Drift"):
+                presets.init_default_presets()
+            seeded = set((pdir / ".seeded").read_text().splitlines())
+            self.assertNotIn("Drift", seeded)
+            self.assertIn("Default", seeded)
 
 
 if __name__ == "__main__":

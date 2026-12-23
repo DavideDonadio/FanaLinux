@@ -45,6 +45,8 @@ class SCSTelemetry(BaseTelemetryClient):
         self._mmap_obj: mmap.mmap | None = None
         self._fd: int | None = None
         self._last_sim_time: int | None = None
+        self._last_render_time: int | None = None
+        self._last_paused: bool | None = None
         self._last_time_change: float = time.time()
 
     def stop(self):
@@ -65,6 +67,8 @@ class SCSTelemetry(BaseTelemetryClient):
                 pass
             self._fd = None
         self._last_sim_time = None
+        self._last_render_time = None
+        self._last_paused = None
         self._last_time_change = time.time()
         self.is_connected = False
 
@@ -127,9 +131,37 @@ class SCSTelemetry(BaseTelemetryClient):
         if len(mm) < 968:
             return
 
-        # Paused check at offset 4 and timestamp at offset 8
+        # Paused flag at offset 4, game time at offset 8, render time at offset 24
         paused = struct.unpack_from("<?", mm, 4)[0]
         sim_time = struct.unpack_from("<Q", mm, 8)[0]
+        render_time = struct.unpack_from("<Q", mm, 24)[0]
+
+        # Resilient freshness watchdog (runs even while paused so exiting from the
+        # pause menu times out cleanly instead of pumping 40 Hz zeros forever).
+        now = time.time()
+        time_ticked = (
+            (sim_time != 0 and sim_time != self._last_sim_time)
+            or (render_time != 0 and render_time != self._last_render_time)
+        )
+        pause_changed = self._last_paused is not None and paused != self._last_paused
+        if time_ticked or pause_changed:
+            if sim_time != 0:
+                self._last_sim_time = sim_time
+            if render_time != 0:
+                self._last_render_time = render_time
+            self._last_paused = paused
+            self._last_time_change = now
+            self.is_connected = True
+        else:
+            if self._last_paused is None:
+                self._last_paused = paused
+            if (
+                (self._last_sim_time is not None or self._last_render_time is not None or paused)
+                and (now - self._last_time_change) > 4.0
+            ):
+                # Frozen buffer: plugin crashed or game exited (including from pause menu)
+                self.is_connected = False
+                return
 
         if paused:
             self._dispatch_telemetry(
@@ -147,25 +179,11 @@ class SCSTelemetry(BaseTelemetryClient):
 
         if math.isfinite(rpm_max) and rpm_max > 500.0:
             self.max_rpm = int(rpm_max)
+            self.has_authoritative_max = True
 
         speed_kmh = max(0.0, float(speed_ms * 3.6)) if math.isfinite(speed_ms) else 0.0
         rpm_int = max(0, int(rpm)) if math.isfinite(rpm) else 0
         steer_val = float(steer) if math.isfinite(steer) else 0.0
-
-        # Resilient freshness watchdog: only the ticking simulation clock proves
-        # the buffer is live. Static values (idling rpm, speed) must never count
-        # as a heartbeat, or a frozen buffer looks connected forever.
-        now = time.time()
-        is_active = (sim_time != 0 and sim_time != self._last_sim_time)
-        if is_active:
-            if sim_time != 0:
-                self._last_sim_time = sim_time
-            self._last_time_change = now
-            self.is_connected = True
-        elif not paused and self._last_sim_time is not None and (now - self._last_time_change) > 4.0:
-            # Frozen buffer: plugin crashed or stopped updating
-            self.is_connected = False
-            return
 
         # Truck gear representation: gear < 0 is reverse (-1, -2...), 0 is neutral, > 0 forward
         display_gear = gear if gear >= 0 else -1

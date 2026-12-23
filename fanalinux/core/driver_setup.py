@@ -89,7 +89,7 @@ def installed_version() -> str | None:
     if now - cached_at < 120 and hasattr(installed_version, "_val"):
         return installed_version._val
     versions = _dkms_versions()
-    ver = versions[0] if versions else None
+    ver = max(versions, key=_version_key) if versions else None
     if ver is None:
         dirs = glob.glob("/usr/src/hid-fanatec-*")
         if dirs:
@@ -163,8 +163,8 @@ def run_install(update: bool = False) -> tuple:
 
         if os.path.isdir(os.path.join(CACHE_DIR, ".git")):
             emit(f"Updating {CACHE_DIR}")
-            # Shallow clones cannot pull; fetch + reset works on any depth.
-            r = subprocess.run(["git", "-C", CACHE_DIR, "fetch", "--depth", "1",
+            # Fetch with tags without shallow-truncating an existing full clone.
+            r = subprocess.run(["git", "-C", CACHE_DIR, "fetch", "--tags",
                                 "origin", "master"],
                                capture_output=True, text=True, timeout=300)
             if r.returncode == 0:
@@ -222,17 +222,20 @@ def run_install(update: bool = False) -> tuple:
         except Exception:
             invoking_user = ""
         # Upstream install.sh refuses when DKMS already lists the module, so any
-        # existing entries are removed first (no-op on a clean system).
-        # Upstream install.sh refuses when DKMS already lists the module, so any
         # existing entries are removed first (no-op on a clean system). If the
-        # new build then fails, the same privileged script reinstalls the old
-        # sources from /usr/src before reporting failure.
+        # new build then fails, the same privileged script reinstalls previously
+        # installed sources from /usr/src before reporting failure.
         # Authoritative version list: /var/lib/dkms also collects junk dirs
         # (a bare autoinstaller run once created a literal
         # "kernel-<ver>" entry; ancient builds fingerprinted "unknown").
         # Raw listdir would try to remove/reinstall those and poison the chain.
         invalidate_installed_version()
         old_versions = sorted(_dkms_versions(installed_only=False))
+        rollback_versions = sorted(
+            _dkms_versions(installed_only=True),
+            key=_version_key,
+            reverse=True,
+        )
         # Distro post-transaction hooks (e.g. Fedora's dkms_autoinstaller) may
         # exit nonzero after doing their job. Each removal is isolated with
         # `|| true` and chained with `;` so a noisy hook on one version never
@@ -309,18 +312,20 @@ def run_install(update: bool = False) -> tuple:
                 f"{fix_src_perms}"
             )
             post = "udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw"
-            if removals and old_versions:
-                rollback = " && ".join(
-                    # NOTE: `dkms install` takes no --all on some distros; the
-                    # current kernel is the one that matters, the rest rebuild
-                    # via the autoinstaller hook on boot.
-                    f"dkms install -m hid-fanatec -v {shlex.quote(v)}" for v in old_versions)
-                root_cmd = (f"{{ {removals}; }} && (({install_cmd} && {post}) || "
-                            f"{{ echo FANALINUX_ROLLBACK; {rollback}; exit 1; }})")
-            elif removals:
-                root_cmd = f"{{ {removals}; }} && {install_cmd} && {post}"
-            else:
-                root_cmd = f"{install_cmd} && {post}"
+            install_step = f"{install_cmd} && {post}"
+            if rollback_versions:
+                # NOTE: `dkms install` takes no --all on some distros; the
+                # current kernel is the one that matters, the rest rebuild
+                # via the autoinstaller hook on boot.
+                rollback = " || ".join(
+                    f"dkms install -m hid-fanatec -v {shlex.quote(v)}"
+                    for v in rollback_versions
+                )
+                install_step = (
+                    f"(({install_step}) || "
+                    f"{{ echo FANALINUX_ROLLBACK; {rollback}; exit 1; }})"
+                )
+            root_cmd = f"{{ {removals}; }} && {install_step}" if removals else install_step
             pkexec_cmd = ["pkexec"]
             if invoking_user:
                 pkexec_cmd += ["env", f"SUDO_USER={invoking_user}"]
@@ -335,18 +340,19 @@ def run_install(update: bool = False) -> tuple:
                 pass
         emit(r.stdout + r.stderr)
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-12:])
-        # Distro hook noise can fail an install that actually landed: trust
-        # DKMS state over the exit code, and never roll back a live new build.
         invalidate_installed_version()
-        if tree_version and tree_version in _dkms_versions():
-            return True, tail
-        if r.returncode != 0:
+        rolled_back = "FANALINUX_ROLLBACK" in (r.stdout or "")
+        if r.returncode != 0 or rolled_back:
             if "dismissed" in (r.stderr or "").lower() or r.returncode in (126, 127):
                 return False, "Administrator authentication cancelled"
             msg = tail or f"install failed (see {LOG_PATH})"
-            if old_versions and "FANALINUX_ROLLBACK" in (r.stdout or ""):
+            if rollback_versions and rolled_back:
                 # Same-script rollback ran: verify the old module is back.
-                restored = sorted(set(_dkms_versions()) & set(old_versions))
+                restored = sorted(
+                    set(_dkms_versions()) & set(rollback_versions),
+                    key=_version_key,
+                    reverse=True,
+                )
                 if restored:
                     msg += f"\nPrevious driver {restored[0]} was restored."
                 else:

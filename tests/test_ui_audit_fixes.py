@@ -136,6 +136,70 @@ class TestOverviewAndWindowFixes(unittest.TestCase):
         self.assertIsNone(win._flush_timer_id)
         self.assertIsNone(win._hw_check_timer_id)
 
+    def test_overview_caches_base_image_shows_button_module_and_preserves_rim_subtitle(self):
+        from fanalinux.core.device import FanatecRim
+        from fanalinux.ui.views.overview import OverviewView
+
+        sys_info = {
+            "base_type": 11,  # ClubSport DD
+            "base_fw": "2.4.1.0",
+            "motor_fw": "1.0.3.2",
+            "wqr_fw": "1.1.0.3",
+            "boost_kit": False,
+            "fullforce": True,
+            "button_module": "Podium Button Module Rally",
+        }
+        dev = MagicMock(product_id=0x0020, connected=True, active_sen=900, system_info=sys_info)
+        view = OverviewView(dev)
+        self.assertEqual(view.status_row.get_title(), "Fanatec ClubSport DD")
+
+        # Repeated set_system_info with same base image must not re-decode PNG from disk
+        with patch("fanalinux.ui.views.overview.Gdk.Texture.new_from_file") as mock_tex:
+            view.set_system_info(sys_info, True)
+            view.set_system_info(sys_info, True)
+            mock_tex.assert_not_called()
+
+        # First detection must preserve "Detected — reported by base" and show button module
+        rim = FanatecRim(type_id=0x15, name="ClubSport Universal Hub V2")
+        with patch("fanalinux.ui.views.overview.save_hardware_config"):
+            view.set_rim_detection(rim, driver_present=True, fw_version="v47")
+        sub = view.rim_row.get_subtitle()
+        self.assertIn("Detected — reported by base (ID 0x15)", sub)
+        self.assertIn("Podium Button Module Rally", sub)
+
+    def test_window_reconnect_preserves_base_type_and_firmware(self):
+        from fanalinux.core.device import FanatecRim
+        from fanalinux.ui.window import MainWindow
+
+        win = MainWindow()
+        try:
+            win._hardware_online = False
+            win.device.product_id = 0x0020
+            win.device.system_info = {
+                "base_type": 12,  # ClubSport DD+
+                "base_fw": "2.4.1.0",
+                "motor_fw": "1.0.3.2",
+                "wqr_fw": "1.1.0.3",
+                "fullforce": True,
+            }
+            win.device.rim = FanatecRim(type_id=0x0A, name="ClubSport Formula V2.5")
+            with patch.object(win.device, "check_connection", return_value=True), \
+                 patch.object(win.device, "refresh_rim"), \
+                 patch.object(win.evdev_listener, "is_running", return_value=True), \
+                 patch("fanalinux.ui.window.detect_usb_pedals", return_value=None), \
+                 patch("fanalinux.ui.window.driver_setup.driver_module_present", return_value=True), \
+                 patch("fanalinux.ui.window.read_rim_fw", return_value="v47"), \
+                 patch("fanalinux.ui.window.query_ff_effects", return_value=["FF_CONSTANT"]), \
+                 patch("fanalinux.ui.views.overview.save_hardware_config"):
+                win._check_hardware_connection()
+
+            self.assertEqual(win.overview_view.status_row.get_title(), "Fanatec ClubSport DD+")
+            self.assertEqual(win.overview_view.base_fw_lbl.get_text(), "2.4.1.0")
+            self.assertEqual(win.overview_view.rim_fw_lbl.get_text(), "v47")
+            self.assertIn("Detected — reported by base (ID 0x0A)", win.overview_view.rim_row.get_subtitle())
+        finally:
+            win._on_close(None)
+
 
 class TestDynamicFFBFixes(unittest.TestCase):
     def test_reset_updates_all_sliders_without_redundant_saves(self):
@@ -267,6 +331,66 @@ class TestProfilesFixes(unittest.TestCase):
         self.assertIn("https://github.com/marcgardent/isiMotor-Pulse-Plugin", sub_inst)
         self.assertIn("A &amp; B &lt;test&gt;", sub_inst)
 
+    def test_pulse_unavailable_none_preserves_detail_message(self):
+        from fanalinux.ui.views.profiles import ProfilesView
+
+        det = self._make_detector()
+        err_msg = "Plugin support unavailable — reinstall FanaLinux."
+        with patch("fanalinux.ui.views.profiles.list_presets", return_value=["Default"]), \
+             patch.object(ProfilesView, "_pulse_status", return_value=(None, err_msg)):
+            view = ProfilesView(MagicMock(), MagicMock(), det)
+
+        rf2_exp = next(exp for exp in view._game_expanders if exp.get_title() == "rFactor 2")
+        self.assertIsNone(rf2_exp._pulse_installed)
+        # Find the Pulse ActionRow child inside the expander and verify detail was not overwritten
+        found_err = False
+        def _walk(widget):
+            nonlocal found_err
+            if isinstance(widget, Adw.ActionRow) and widget.get_title() == "isiMotor Pulse Telemetry Plugin":
+                if err_msg in (widget.get_subtitle() or ""):
+                    found_err = True
+            child = widget.get_first_child()
+            while child is not None:
+                _walk(child)
+                child = child.get_next_sibling()
+        _walk(rf2_exp)
+        self.assertTrue(found_err)
+
+
+class TestLedsFixes(unittest.TestCase):
+    def test_redline_auto_toggle_off_disables_auto_and_applies_spin_rpm(self):
+        from fanalinux.ui.views.leds import LedsView
+
+        mgr = MagicMock(auto_detect_rpm=True, max_rpm=9000, rev_start_pct=55, rev_end_pct=96)
+        view = LedsView(MagicMock(connected=False), telemetry_mgr=mgr)
+        self.assertTrue(view.redline_auto_btn.get_active())
+
+        view.redline_auto_btn.set_active(False)
+
+        self.assertFalse(mgr.auto_detect_rpm)
+        self.assertEqual(mgr.max_rpm, int(view.redline_spin.get_value()))
+
+
+class TestVibrationFixes(unittest.TestCase):
+    def test_reset_saves_once_and_preview_rearms_output(self):
+        from fanalinux.core.vibration import VibrationSettings
+        from fanalinux.ui.views.vibration import VibrationView
+
+        dev = MagicMock(connected=True, output_inhibited=True)
+        custom = VibrationSettings(abs_enabled=False, abs_strength=9, abs_duration=250)
+        with patch("fanalinux.ui.views.vibration.load_vibration_settings", return_value=custom), \
+             patch("fanalinux.ui.views.vibration.save_vibration_settings") as mock_save:
+            view = VibrationView(dev)
+            mock_save.reset_mock()
+
+            view._on_reset_clicked(None)
+            self.assertEqual(mock_save.call_count, 1)
+
+        with patch("fanalinux.ui.views.vibration.threading.Thread") as mock_thread:
+            view._on_test_clicked(None)
+            self.assertFalse(dev.output_inhibited)
+            mock_thread.assert_called_once()
+
 
 class TestTuningFixes(unittest.TestCase):
     def test_reset_defaults_syncs_slot_and_preset_entry(self):
@@ -285,6 +409,36 @@ class TestTuningFixes(unittest.TestCase):
         self.assertEqual(view.preset_entry.get_text(), "Default")
         self.assertEqual(len(toasts), 1)
         self.assertIn("Reset parameters", toasts[0])
+
+    def test_sen_step_up_from_zero_snaps_to_90_and_down_to_zero(self):
+        from fanalinux.ui.views.tuning import TuningView
+
+        view = TuningView(MagicMock(connected=False))
+        sen_adj = view._controls["sen"]
+        sen_adj.set_value(0)
+        self.assertEqual(int(sen_adj.get_value()), 0)
+
+        # Stepping +10 from 0 (Auto) must jump to 90 instead of trapping at 0
+        sen_adj.set_value(10)
+        self.assertEqual(int(sen_adj.get_value()), 90)
+
+        # Stepping -10 from 90 must snap back to 0 (Auto)
+        sen_adj.set_value(80)
+        self.assertEqual(int(sen_adj.get_value()), 0)
+
+    def test_refresh_presets_prioritizes_saved_preset_entry(self):
+        from fanalinux.ui.views.tuning import TuningView
+
+        with patch("fanalinux.ui.views.tuning.list_presets", return_value=["AAA", "Default"]):
+            view = TuningView(MagicMock(connected=False))
+        view.preset_dropdown.set_selected(0)  # "AAA"
+        view.preset_entry.set_text("ZZZ_New")
+
+        with patch("fanalinux.ui.views.tuning.list_presets", return_value=["AAA", "Default", "ZZZ_New"]):
+            view.refresh_presets()
+
+        idx = view.preset_dropdown.get_selected()
+        self.assertEqual(view.preset_dropdown.get_model().get_string(idx), "ZZZ_New")
 
 
 class TestCalibrationFixes(unittest.TestCase):
@@ -327,12 +481,46 @@ class TestCalibrationFixes(unittest.TestCase):
             mock_remove.assert_not_called()
 
             view._finish_set_center(True)
-            mock_remove.assert_called_once_with(101)
+            mock_remove.assert_any_call(101)
             self.assertEqual(view._settle_timer_id, 202)
 
             view._settle_timeout()
             self.assertIsNone(view._settle_timer_id)
             self.assertFalse(view._settle_pending)
+
+        view.on_disconnected()
+
+    def test_calibration_animation_live_sliders_and_disconnect_reset(self):
+        from fanalinux.ui.views.calibration import CalibrationView
+
+        dev = MagicMock(connected=True)
+        view = CalibrationView(dev)
+
+        # Clicking button must not play calibration badge before hardware confirms
+        view.wheel_dial._on_btn_clicked(None)
+        self.assertFalse(view.wheel_dial._just_calibrated)
+        view._finish_set_center(False)
+        self.assertFalse(view.wheel_dial._just_calibrated)
+
+        # Live spring/friction slider changes forward to hardware while active
+        view.spring_sw.set_active(True)
+        dev.send_centering_spring.reset_mock()
+        view.spring_adj.set_value(75)
+        dev.send_centering_spring.assert_called_with(75)
+
+        view.friction_sw.set_active(True)
+        dev.send_damper_friction.reset_mock()
+        view.friction_adj.set_value(65)
+        dev.send_damper_friction.assert_called_with(65)
+
+        # Disconnect resets switches, dial, and timers cleanly without errors
+        dev.connected = False
+        view.wheel_dial.set_angle(45.0)
+        view.on_disconnected()
+        self.assertFalse(view.spring_sw.get_active())
+        self.assertFalse(view.friction_sw.get_active())
+        self.assertEqual(view.wheel_dial.angle_deg, 0.0)
+        self.assertIsNone(view._settle_timer_id)
 
 
 if __name__ == "__main__":

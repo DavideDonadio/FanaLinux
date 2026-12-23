@@ -19,7 +19,7 @@ Built using **GTK4** and **Libadwaita** on top of a user-space **`hidraw` / `evd
 | Base | Status |
 |---|:---:|
 | CSL DD / GT DD Pro | ![Validated](https://img.shields.io/badge/Validated-brightgreen) |
-| Podium DD1/DD2, ClubSport DD/DD+ | ![Expected](https://img.shields.io/badge/Expected-yellow) |
+| Podium DD1/DD2, Podium DD/DD+, ClubSport DD/DD+ | ![Expected](https://img.shields.io/badge/Expected-yellow) |
 | CSL Elite / ClubSport V2.5 (belt) | ![Unsupported](https://img.shields.io/badge/Unsupported-red) |
 
 **Validated** — every tuning register confirmed on-wheel (CSL DD 5Nm + Formula V2, base 1.9.2.3 / motor 1.1.2.2). \
@@ -36,7 +36,7 @@ fanalinux
 ```
 
 Flow: **Tuning** → adjust → **Apply to Wheelbase**. \
-**Remember to long-press the Tuning button for the full Advanced menu** (all 14 parameters). \
+**Remember to long-press the Tuning button for the full Advanced menu** (all 17 parameters). \
 Game force feedback needs the [hid-fanatecff](https://github.com/gotzl/hid-fanatecff) kernel module — You can install it from inside FanaLinux.
 
 For Nix, run `nix run .` from a checkout. See [Nix installation](docs/NIX.md)
@@ -46,8 +46,8 @@ for persistent installation, permissions and NixOS setup.
 
 | Tab | What it does |
 |---|---|
-| Overview | Hardware status, kernel FFB driver install/update + version, live inputs, about and version |
-| Tuning | Full parameter set (SEN/FF/FFS/NDP/NFR/NIN/INT/FEI/FOR/SPR/DPR/SHO/BLI/BRF/FUL), slots 1–5, disk presets with exact numeric entry + SEN quick-chips |
+| Overview | Hardware status, live base/motor/wireless-QR/rim firmware readback, Boost Kit & FullForce badges, kernel FFB driver install/update + version, live inputs, about and version |
+| Tuning | Full 17-parameter set (SEN/FF/FFS/NDP/NFR/NIN/INT/FEI/FOR/SPR/DPR/SHO/BLI/BRF/FUL/MPS/ACP), slots 1–5, disk presets with exact numeric entry + SEN quick-chips |
 | [Pedals](docs/PEDALS.md) | Software brake force (1–100%) for USB ClubSport V3, CSL Elite and CSL Loadcell pedals, with live input/output meters |
 | Profiles | Per-game auto-switching via `/proc` scan (Steam/Proton/Wine), auto telemetry start, fallback preset, one-click telemetry plugin install where needed |
 | Dyn FFB | Speed-sensitive + reverse-safety damping overlays |

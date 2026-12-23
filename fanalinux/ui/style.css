@@ -117,15 +117,6 @@ window {
     font-size: 0.85rem;
 }
 
-.status-pill-native {
-    background-color: alpha(@success_color, 0.15);
-    color: @success_color;
-    font-weight: bold;
-    border-radius: 9999px;
-    padding: 3px 12px;
-    font-size: 0.85rem;
-}
-
 .status-pill-nodash {
     background-color: alpha(@error_color, 0.15);
     color: @error_color;

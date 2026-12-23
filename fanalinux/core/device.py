@@ -20,6 +20,8 @@ from fanalinux.core.protocol import (
     CMD_DISPLAY_PREFIX,
     CMD_INIT,
     CMD_LED_MC,
+    CMD_LEGACY_RUMBLE_PREFIX,
+    CMD_TUNING,
     FANATEC_VENDOR_ID,
     LED_SUB_FLAGS,
     LED_SUB_RPM,
@@ -150,11 +152,17 @@ def parse_system_info_report(data) -> dict | None:
 
 
 def _read_sysfs_sen() -> int | None:
-    """Read active steering range (SEN in degrees) from hid-fanatecff sysfs."""
+    """Read active steering range (SEN in degrees) from hid-fanatecff sysfs.
+
+    Returns degrees (90..2520), 0 when the wheelbase reports an Auto code
+    (2530 on DD bases, 1090 on belt bases), or None if unavailable.
+    """
     for path in sorted(glob.glob("/sys/class/ftec_tuning/*/SEN")):
         try:
             with open(path) as f:
                 val = int(f.read().strip())
+            if val in (1090, 2530):
+                return 0
             if 90 <= val <= 2520:
                 return val
         except (OSError, ValueError):
@@ -198,13 +206,21 @@ class FanatecBase:
                     pass
         return None
 
+    def _is_belt_base(self) -> bool:
+        return self.product_id in (
+            PID_CLUBSPORT_V2, PID_CLUBSPORT_V25, PID_CSL_ELITE, PID_CSL_ELITE_PS4,
+        )
+
     def refresh_rim(self) -> None:
         """Re-read the rim and active SEN from sysfs (cheap, no stream steal).
         Keeps the UI honest across rim hot-swap and on-wheel SEN changes."""
         rim_id = _read_sysfs_rim_id()
         self.rim = FanatecRim.from_type_id(rim_id) if rim_id is not None else None
         sen = _read_sysfs_sen()
-        if sen is not None:
+        if sen == 0:
+            self.active_sen = 900
+            self.sen_auto = True
+        elif sen is not None:
             self.active_sen = sen
 
     def detect_rim(self) -> FanatecRim | None:
@@ -219,15 +235,16 @@ class FanatecBase:
 
     def _read_stream_rim_id(self):
         # Instance: needs the open hidraw fd.
-        if not self._fd:
-            return None
-        try:
-            payload = os.read(self._fd, 64)
-            if len(payload) < 31:
+        with self._lock:
+            if self._fd is None:
                 return None
-            return payload[30]  # Rim Type ID lives here
-        except (BlockingIOError, OSError):
+            try:
+                payload = os.read(self._fd, 64)
+            except (BlockingIOError, OSError, ValueError, TypeError):
+                return None
+        if len(payload) < 31 or payload[0] != 0x01:
             return None
+        return payload[30]  # Rim Type ID lives here
 
 
     def read_system_info(self, timeout: float = 0.25) -> dict | None:
@@ -236,8 +253,9 @@ class FanatecBase:
         Populates self.system_info with base/motor/wireless QR firmware versions
         and Boost Kit / FullForce / torque flags when the base replies.
         """
-        if not self._fd or not self.connected:
-            return None
+        with self._lock:
+            if self._fd is None or not self.connected:
+                return None
         try:
             self.write_report([REPORT_ID_DIRECT_DRIVE, 0x08, 0x02] + [0x00] * 61)
             deadline = time.monotonic() + max(0.0, timeout)
@@ -245,10 +263,19 @@ class FanatecBase:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                r, _, _ = select([self._fd], [], [], remaining)
+                with self._lock:
+                    fd = self._fd
+                    if fd is None or not self.connected:
+                        return None
+                r, _, _ = select([fd], [], [], remaining)
                 if not r:
                     break
-                payload = os.read(self._fd, 64)
+                with self._lock:
+                    if self._fd is None or self._fd != fd or not self.connected:
+                        return None
+                    payload = os.read(self._fd, 64)
+                if not payload:
+                    break
                 parsed = parse_system_info_report(payload)
                 if parsed and "base_fw" in parsed:
                     self.system_info = parsed
@@ -260,12 +287,13 @@ class FanatecBase:
                         f"fullforce={parsed.get('fullforce')}"
                     )
                     return parsed
-        except (BlockingIOError, OSError):
+        except (BlockingIOError, OSError, ValueError, TypeError):
             pass
         return None
 
     def connect(self) -> bool:
         """Find and open the native Fanatec hidraw node."""
+        self.system_info = {}
         match = self.find_hidraw_path()
         if not match:
             logger.warning("No Fanatec hidraw node found.")
@@ -277,6 +305,7 @@ class FanatecBase:
 
         try:
             with self._lock:
+                self.system_info = {}
                 if self._fd is not None:
                     try:
                         os.close(self._fd)
@@ -289,7 +318,10 @@ class FanatecBase:
                 logger.info(f"Connected to Fanatec on {path}")
                 self.rim = self.detect_rim()
                 sen = _read_sysfs_sen()
-                if sen is not None:
+                if sen == 0:
+                    self.active_sen = 900
+                    self.sen_auto = True
+                elif sen is not None:
                     self.active_sen = sen
                 try:
                     self.read_system_info()
@@ -326,6 +358,11 @@ class FanatecBase:
             self.connected = False
             self.rim = None
             self.system_info = {}
+            self.hidraw_path = None
+            self.sen_auto = False
+            self._last_profile = None
+            self._abort_vibration = True
+            self._vibration_token = getattr(self, "_vibration_token", 0) + 1
             fd = self._fd
             self._fd = None
             if fd is not None:
@@ -438,7 +475,7 @@ class FanatecBase:
         payload = [REPORT_ID_LEGACY_CMD] + CMD_DISPLAY_PREFIX + [0x00, 0x00, 0x00]
         self.write_report(payload)
 
-    def apply_tuning_profile(self, profile: TuningProfile, *, _preserve_auto: bool = False):
+    def apply_tuning_profile(self, profile: TuningProfile, *, _preserve_auto: bool = False) -> bool:
         """Write all tuning attributes from the profile into the hardware registers."""
         if not _preserve_auto:
             self._last_profile = profile
@@ -451,27 +488,23 @@ class FanatecBase:
         # - 2520° DD bases (CSL DD / DD Pro / DD1 / DD2): raw = (deg // 10 - 127) & 0xFF,
         #   AUT (2530) = 0x7E (126).
         # - 1080° belt bases (CSW / CSL Elite): raw = deg // 10, AUT (1090) = 109 (0x6D).
-        is_belt_base = self.product_id in (
-            PID_CLUBSPORT_V2, PID_CLUBSPORT_V25, PID_CSL_ELITE, PID_CSL_ELITE_PS4,
-        )
+        is_belt_base = self._is_belt_base()
         is_auto = sen_val <= 0 or sen_val < 45
-        if not _preserve_auto:
-            self.sen_auto = is_auto
 
         if is_auto:
             raw_sen = 109 if is_belt_base else 0x7E  # AUT code (1090 / 2530)
-            self.active_sen = 900
+            new_active_sen = 900
         elif sen_val < 90:
             raw_sen = 9 if is_belt_base else ((9 - 127) & 0xFF)
-            self.active_sen = 90
+            new_active_sen = 90
         elif is_belt_base:
             clamped = min(sen_val, 1080)
             raw_sen = (clamped // 10) & 0xFF
-            self.active_sen = clamped
+            new_active_sen = clamped
         else:
             clamped = min(sen_val, 2520)
             raw_sen = ((clamped // 10) - 127) & 0xFF
-            self.active_sen = clamped
+            new_active_sen = clamped
 
         try:
             slot = max(1, min(5, int(float(getattr(profile, "slot", 1)))))
@@ -479,7 +512,7 @@ class FanatecBase:
             slot = 1
 
         # 1. Select Slot
-        buf = [REPORT_ID_DIRECT_DRIVE, 0x03, 0x01, slot & 0xFF] + [0x00] * 60
+        buf = [REPORT_ID_DIRECT_DRIVE, CMD_TUNING, 0x01, slot & 0xFF] + [0x00] * 60
         self.write_report(buf)
         time.sleep(0.01)
 
@@ -512,13 +545,19 @@ class FanatecBase:
         }
 
         # NOTE: DRI does not exist on Direct-Drive bases (hidden by Fanatec's own app).
-        out_buf = [REPORT_ID_DIRECT_DRIVE, 0x03, 0x00] + [0x00] * 61
+        out_buf = [REPORT_ID_DIRECT_DRIVE, CMD_TUNING, 0x00] + [0x00] * 61
         for reg_name, raw_val in reg_values.items():
             if reg_name in TUNING_REGISTERS:
                 addr = TUNING_REGISTERS[reg_name]
                 out_buf[addr + 1] = int(raw_val) & 0xFF
-        self.write_report(out_buf)
+        written = self.write_report(out_buf)
+        ok = bool(written and written > 0)
+        if ok:
+            self.active_sen = new_active_sen
+            if not _preserve_auto:
+                self.sen_auto = is_auto
         time.sleep(0.01)
+        return ok
 
     def set_sen(self, degrees: int, *, preserve_auto: bool = False) -> bool:
         """Set steering sensitivity (SEN) in degrees (0 = Auto) on the wheelbase.
@@ -527,18 +566,21 @@ class FanatecBase:
         attribute when writable, and falls back to re-sending the last applied
         tuning profile with the updated SEN over hidraw.
         """
+        if not self.connected:
+            return False
+
+        max_sen = 1080 if self._is_belt_base() else 2520
         if degrees <= 0:
             target = 0
         else:
-            target = max(90, min(2520, int(round(degrees / 10.0)) * 10))
-
-        if not preserve_auto:
-            self.sen_auto = (target == 0)
+            target = max(90, min(max_sen, int(round(degrees / 10.0)) * 10))
 
         for path in sorted(glob.glob("/sys/class/ftec_tuning/*/SEN")):
             try:
                 with open(path, "w") as f:
                     f.write(f"{target}\n")
+                if not preserve_auto:
+                    self.sen_auto = (target == 0)
                 self.active_sen = 900 if target == 0 else target
                 return True
             except OSError:
@@ -550,8 +592,10 @@ class FanatecBase:
                 updated = replace(self._last_profile, sen=target)
             except TypeError:
                 updated = TuningProfile(sen=target)
-            self.apply_tuning_profile(updated, _preserve_auto=preserve_auto)
-            return True
+            if self.apply_tuning_profile(updated, _preserve_auto=True):
+                if not preserve_auto:
+                    self.sen_auto = (target == 0)
+                return True
 
         return False
 
@@ -658,7 +702,7 @@ class FanatecBase:
                 return
             payload = [
                 REPORT_ID_LEGACY_CMD,
-                0xF8, 0x09, 0x01, 0x03,
+                *CMD_LEGACY_RUMBLE_PREFIX,
                 max(0, min(255, int(left))),
                 max(0, min(255, int(right))),
                 0x00

@@ -37,6 +37,7 @@ class WheelDialWidget(Gtk.Box):
         self._anim_duration = 0.6  # seconds
         self._anim_start_angle = 0.0
         self._anim_source_id = None
+        self._badge_source_id = None
         self._just_calibrated = False
 
         # Load Rim Surface for currently configured rim
@@ -95,15 +96,27 @@ class WheelDialWidget(Gtk.Box):
                 self.drawing_area.queue_draw()
 
     def _on_btn_clicked(self, btn):
-        # Trigger the smooth calibration animation and device command
-        self._start_calibration_animation()
         if self.on_set_center_clicked:
             self.on_set_center_clicked()
 
-    def _start_calibration_animation(self):
-        if self._anim_source_id:
+    def cancel_animation(self):
+        if self._anim_source_id is not None:
             GLib.source_remove(self._anim_source_id)
+            self._anim_source_id = None
+        if self._badge_source_id is not None:
+            GLib.source_remove(self._badge_source_id)
+            self._badge_source_id = None
+        self._animating = False
+        self._just_calibrated = False
 
+    def reset(self):
+        """Cancel any running animation and reset the dial to 0.0°."""
+        self.cancel_animation()
+        self.angle_deg = 0.0
+        self.drawing_area.queue_draw()
+
+    def play_calibration_animation(self):
+        self.cancel_animation()
         self._animating = True
         self._just_calibrated = True
         self._anim_start_angle = self.angle_deg
@@ -124,11 +137,12 @@ class WheelDialWidget(Gtk.Box):
             self.angle_deg = 0.0
             self._animating = False
             self._anim_source_id = None
-            GLib.timeout_add_seconds(2, self._clear_calibrated_badge)
+            self._badge_source_id = GLib.timeout_add_seconds(2, self._clear_calibrated_badge)
             return False  # Stop timer
         return True
 
     def _clear_calibrated_badge(self):
+        self._badge_source_id = None
         self._just_calibrated = False
         self.drawing_area.queue_draw()
         return False

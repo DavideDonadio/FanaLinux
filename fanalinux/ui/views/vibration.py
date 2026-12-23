@@ -33,6 +33,7 @@ class VibrationView(Adw.PreferencesPage):
         self.settings: VibrationSettings = self.haptic_engine.settings if self.haptic_engine else load_vibration_settings()
 
         self._controls = {}
+        self._resetting = False
 
         self._build_ui()
 
@@ -143,6 +144,8 @@ class VibrationView(Adw.PreferencesPage):
         sw.set_valign(Gtk.Align.CENTER)
 
         def _on_toggled(switch, state):
+            if self._resetting:
+                return
             setattr(self.settings, attr_name, switch.get_active())
             self._save()
 
@@ -162,6 +165,8 @@ class VibrationView(Adw.PreferencesPage):
             else:
                 v = int(v)
             row_lbl.set_text(f"{v:.1f}{unit}" if is_float else f"{v}{unit}")
+            if self._resetting:
+                return
             setattr(self.settings, attr_name, v)
             self._save()
 
@@ -182,20 +187,23 @@ class VibrationView(Adw.PreferencesPage):
 
     def _on_reset_clicked(self, btn):
         self.settings = VibrationSettings()
+        self._resetting = True
+        try:
+            # Update all controls without triggering redundant disk saves
+            for attr, ctrl in self._controls.items():
+                val = getattr(self.settings, attr)
+                if isinstance(ctrl, Gtk.Switch):
+                    ctrl.set_active(bool(val))
+                elif isinstance(ctrl, tuple):
+                    adj, lbl, unit, is_float = ctrl
+                    adj.set_value(float(val))
+                    if is_float:
+                        lbl.set_text(f"{val:.1f}{unit}")
+                    else:
+                        lbl.set_text(f"{int(val)}{unit}")
+        finally:
+            self._resetting = False
         self._save()
-
-        # Update all controls
-        for attr, ctrl in self._controls.items():
-            val = getattr(self.settings, attr)
-            if isinstance(ctrl, Gtk.Switch):
-                ctrl.set_active(bool(val))
-            elif isinstance(ctrl, tuple):
-                adj, lbl, unit, is_float = ctrl
-                adj.set_value(float(val))
-                if is_float:
-                    lbl.set_text(f"{val:.1f}{unit}")
-                else:
-                    lbl.set_text(f"{int(val)}{unit}")
 
         if self.on_toast_requested:
             self.on_toast_requested("Vibration defaults restored")
@@ -206,6 +214,7 @@ class VibrationView(Adw.PreferencesPage):
                 self.on_toast_requested("Device not connected!")
             return
 
+        self.device.output_inhibited = False
         strength = max(10, min(100, int(self.settings.abs_strength * 10)))
         duration_s = max(0.2, self.settings.abs_duration / 1000.0)
 

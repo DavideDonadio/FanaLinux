@@ -93,10 +93,12 @@ class DynamicFFBEngine:
     def reset(self):
         """Reset applied damping back to zero."""
         self._reverse_fade_current = 0.0
-        if self._last_applied_damping > 0:
-            self._last_applied_damping = 0
-            if self.device and self.device.connected:
+        if self._last_applied_damping is None or self._last_applied_damping > 0:
+            if self.device and self.device.connected and not getattr(self.device, "output_inhibited", False):
                 try:
                     self.device.send_damper_friction(0)
-                except Exception:
-                    pass
+                    self._last_applied_damping = 0
+                    return
+                except Exception as e:  # noqa: BLE001
+                    logger.debug(f"Could not reset dynamic damping: {e}")
+            self._last_applied_damping = None

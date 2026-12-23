@@ -18,7 +18,7 @@ python3Packages.buildPythonApplication {
 
   src = lib.cleanSource ../.;
   build-system = [ python3Packages.setuptools ];
-  dependencies = with python3Packages; [ hidapi evdev pygobject3 pycairo pyzmq flatbuffers ];
+  dependencies = with python3Packages; [ evdev pygobject3 pycairo pyzmq flatbuffers ];
   # Optional rF2/LMU Pulse telemetry client packages are not in nixpkgs and
   # are imported lazily at runtime (fanalinux/core/telemetry/pulse.py).
   pythonRemoveDeps = [ "isimotor-pulse-types" "isimotor-pulse-client" ];

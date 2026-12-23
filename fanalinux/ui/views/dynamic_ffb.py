@@ -22,9 +22,8 @@ from fanalinux.ui.helpers import slider_cluster
 
 
 class DynamicFFBView(Adw.PreferencesPage):
-    def __init__(self, device, telemetry_mgr=None, on_toast_requested: Callable[[str], None] | None = None):
+    def __init__(self, device=None, telemetry_mgr=None, on_toast_requested: Callable[[str], None] | None = None):
         super().__init__()
-        self.device = device
         self.telemetry_mgr = telemetry_mgr
         self.on_toast_requested = on_toast_requested
         self.settings: DynamicFFBSettings = load_dynamic_ffb_settings()

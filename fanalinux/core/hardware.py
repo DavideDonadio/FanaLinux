@@ -153,14 +153,6 @@ KNOWN_RIMS = [
         "has_dpad": True,
     },
     {
-        "id": "round_rs",
-        "name": "ClubSport Steering Wheel RS (Round)",
-        "subtitle": "ClubSport Steering Wheel RS (Leather, RevLEDs)",
-        "image": "round_rs.png",
-        "button_count": 16,
-        "has_dpad": True,
-    },
-    {
         "id": "drift_v2",
         "name": "ClubSport Steering Wheel Drift V2",
         "subtitle": "ClubSport Steering Wheel Drift V2 (Deep Dish Leather)",

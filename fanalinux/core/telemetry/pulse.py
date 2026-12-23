@@ -13,17 +13,17 @@ dependency is missing.
 """
 
 import logging
+import math
 import os
 import tempfile
 import time
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 
 from fanalinux.core.telemetry.base import BaseTelemetryClient
 
 logger = logging.getLogger("fanalinux.telemetry.pulse")
-
-from pathlib import Path
 
 PULSE_DLL_CACHE = Path.home() / ".local" / "share" / "fanalinux" / "isiMotor_Pulse.dll"
 
@@ -135,11 +135,19 @@ class PulseTelemetry(BaseTelemetryClient):
             logger.error("isimotor-pulse-client not installed; Pulse telemetry unavailable")
             self._running = False
             return
+        client = None
         try:
-            self._client = IsiMotorClient(host=self._host, base_port=self._base_port)
-            self._client.start()
+            client = IsiMotorClient(host=self._host, base_port=self._base_port)
+            self._client = client
+            client.start()
         except Exception as e:
             logger.error(f"Pulse client failed to start: {e}")
+            self._client = None
+            if client is not None:
+                try:
+                    client.stop()
+                except Exception:
+                    pass
             self._running = False
             return
         logger.info(f"Pulse telemetry listening on {self._host}:{self._base_port} "
@@ -147,8 +155,11 @@ class PulseTelemetry(BaseTelemetryClient):
 
         silent_for = 0.0
         while self._running:
+            active_client = self._client
+            if active_client is None:
+                break
             try:
-                telem = self._client.get_latest_telemetry()
+                telem = active_client.get_latest_telemetry()
             except Exception as e:
                 logger.debug(f"Pulse poll failed: {e}")
                 telem = None
@@ -160,23 +171,38 @@ class PulseTelemetry(BaseTelemetryClient):
                 try:
                     vehicle_name = str(getattr(telem, "vehicle_name", "") or "").strip()
                     if vehicle_name and vehicle_name != self.car_name:
+                        self.steer_lock_deg = 0
+                        self.max_rpm = self.default_max_rpm
+                        self.has_authoritative_max = False
                         self.car_name = vehicle_name
                         if self.on_car_detected:
                             self.on_car_detected(vehicle_name)
                     max_rpm = int(getattr(telem, "engine_max_rpm", 0) or 0)
                     if max_rpm > 500:
                         self.max_rpm = max_rpm
+                        self.has_authoritative_max = True
                     wheel_range = self._resolve_wheel_range(telem)
                     if wheel_range:
                         self.steer_lock_deg = wheel_range
                     gear = int(telem.gear)
-                    rpm = int(telem.engine_rpm)
-                    speed_kmh = float(telem.forward_speed_kmh)
+                    raw_rpm = float(telem.engine_rpm)
+                    rpm = int(raw_rpm) if math.isfinite(raw_rpm) else -1
+                    raw_speed = float(telem.forward_speed_kmh)
+                    speed_kmh = abs(raw_speed) if math.isfinite(raw_speed) else 0.0
+                    raw_steer = getattr(telem, "unfiltered_steering", 0.0)
+                    try:
+                        steer_val = float(raw_steer) if raw_steer is not None else 0.0
+                        steer_angle = max(-1.0, min(1.0, steer_val)) if math.isfinite(steer_val) else 0.0
+                    except (TypeError, ValueError):
+                        steer_angle = 0.0
                     ecu = getattr(telem, "ecu", None)
                     abs_active = bool(getattr(ecu, "abs_active", False))
                     tc_active = bool(getattr(ecu, "tc_active", False))
                     if -1 <= gear <= 8 and rpm >= 0:
-                        self._dispatch_telemetry(rpm, gear, speed_kmh, abs_active, tc_active)
+                        self._dispatch_telemetry(
+                            rpm, gear, speed_kmh, abs_active, tc_active,
+                            steer_angle=steer_angle,
+                        )
                 except Exception as e:
                     logger.debug(f"Pulse frame rejected: {e}")
             else:

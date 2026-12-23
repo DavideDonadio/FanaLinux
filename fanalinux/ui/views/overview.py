@@ -60,10 +60,10 @@ class OverviewView(Adw.PreferencesPage):
         self.current_rim_info = get_rim_info(self.hardware_config.rim_id)
         self._rim_textures = {}
         self._applied_rim_idx = -1
-        # Decode every thumbnail once while the UI is idle, so scrolling the
-        # rim list never blocks on image loading.
-        self._preload_rims = list(KNOWN_RIMS)
-        GLib.idle_add(self._preload_next_rim_texture)
+        self._base_img_path = None
+        self._rim_detected = False
+        self._rim_base_subtitle = None
+        self._button_module = None
         self._build_ui()
 
     def _create_thumbnail(self, image_path: str, fallback_icon: str, size: int = 102, box_width: int = 128, box_height: int = 108) -> tuple[Gtk.Box, Gtk.Image]:
@@ -141,8 +141,9 @@ class OverviewView(Adw.PreferencesPage):
         info_group.set_title("Hardware Status")
 
         # Determine appropriate hardware thumbnail images based on connected device
-        base_info = get_base_info(self.device.product_id if self.device else 0x0020)
+        base_info = self._current_base_info()
         base_img_path = os.path.join(RESOURCES_DIR, "bases", base_info.get("image", "csl_dd.png"))
+        self._base_img_path = base_img_path
         rim_img_path = os.path.join(RESOURCES_DIR, "rims", self.current_rim_info.get("image", "formula_v2.png"))
 
         # Base Row (keep native ActionRow layout so thumbnail matches rim/pedal rows)
@@ -407,7 +408,6 @@ class OverviewView(Adw.PreferencesPage):
             self.hardware_config.rim_id = rim_info["id"]
             save_hardware_config(self.hardware_config)
             self.current_rim_info = rim_info
-            self.rim_row.set_subtitle(rim_info["subtitle"])
 
             # Dynamically rebuild button matrix to match detected rim
             self._rebuild_button_matrix(rim_info)
@@ -431,13 +431,6 @@ class OverviewView(Adw.PreferencesPage):
                 cached = False
             self._rim_textures[rim_img_path] = cached
         return cached or None
-
-    def _preload_next_rim_texture(self):
-        if not self._preload_rims:
-            return False
-        rim = self._preload_rims.pop(0)
-        self._rim_texture(os.path.join(RESOURCES_DIR, "rims", rim.get("image", "formula_v2.png")))
-        return True
 
     def _refresh_update_row(self):
         state = load_update_state()
@@ -586,7 +579,6 @@ class OverviewView(Adw.PreferencesPage):
         from fanalinux.core import driver_setup
         driver_setup.invalidate_installed_version()
         self._ff_installing = False
-        self.ff_btn.set_sensitive(True)
         if ok:
             self._ff_update_available = False
             if self.on_toast_requested:
@@ -605,6 +597,28 @@ class OverviewView(Adw.PreferencesPage):
             lbl.remove_css_class("accent")
             lbl.add_css_class("dim-label")
 
+    def _current_base_info(self, base_type=None) -> dict[str, str]:
+        if base_type is None and self.device is not None:
+            sys_info = getattr(self.device, "system_info", None)
+            if isinstance(sys_info, dict):
+                base_type = sys_info.get("base_type")
+        pid = self.device.product_id if self.device else 0x0020
+        return get_base_info(pid, base_type=base_type)
+
+    def _update_base_thumbnail(self, base_info: dict[str, str]) -> None:
+        img_path = os.path.join(RESOURCES_DIR, "bases", base_info.get("image", "csl_dd.png"))
+        if img_path == self._base_img_path:
+            return
+        self._base_img_path = img_path
+        if os.path.isfile(img_path):
+            self.base_thumbnail.set_from_paintable(Gdk.Texture.new_from_file(Gio.File.new_for_path(img_path)))
+
+    def _format_rim_subtitle(self) -> str:
+        base_sub = self._rim_base_subtitle or ""
+        if self._rim_detected and self._button_module:
+            return f"{base_sub} · {self._button_module}"
+        return base_sub
+
     def set_rim_detection(self, rim, driver_present: bool = True, fw_version=None) -> None:
         """Show the detected rim, or say so when detection failed.
 
@@ -613,8 +627,10 @@ class OverviewView(Adw.PreferencesPage):
         Nothing/Unknown: warning state, never a silent substitution."""
         type_id = getattr(rim, "type_id", -1) if rim is not None else -1
         if type_id in RIM_ART:
+            self._rim_detected = True
+            self._rim_base_subtitle = f"Detected — reported by base (ID 0x{type_id:02X})"
             self.rim_row.set_title(rim.name)
-            self.rim_row.set_subtitle(f"Detected — reported by base (ID 0x{type_id:02X})")
+            self.rim_row.set_subtitle(self._format_rim_subtitle())
             self._set_rim_badge("Detected")
             if fw_version:
                 self._set_fw_label(self.rim_fw_lbl, fw_version, active=True)
@@ -630,8 +646,10 @@ class OverviewView(Adw.PreferencesPage):
                     self._apply_detected_rim(i)
                     break
         elif rim is not None and type_id != -1:
+            self._rim_detected = True
+            self._rim_base_subtitle = "Detected, no render yet — showing configured image."
             self.rim_row.set_title(rim.name)
-            self.rim_row.set_subtitle("Detected, no render yet — showing configured image.")
+            self.rim_row.set_subtitle(self._format_rim_subtitle())
             self._set_rim_badge("Detected")
             if fw_version:
                 self._set_fw_label(self.rim_fw_lbl, fw_version, active=True)
@@ -642,8 +660,10 @@ class OverviewView(Adw.PreferencesPage):
                     active=False,
                 )
         else:
+            self._rim_detected = False
+            self._rim_base_subtitle = "Check the rim connection — showing configured render."
             self.rim_row.set_title("Steering rim not detected")
-            self.rim_row.set_subtitle("Check the rim connection — showing configured render.")
+            self.rim_row.set_subtitle(self._rim_base_subtitle)
             self._set_rim_badge("Requires FFB driver" if not driver_present else "Not detected")
             self._set_fw_label(self.rim_fw_lbl, "—", active=False)
 
@@ -703,6 +723,7 @@ class OverviewView(Adw.PreferencesPage):
     def set_system_info(self, info: dict | None, is_online: bool) -> None:
         """Populate base, motor, and wireless QR firmware labels and capability pills."""
         if not is_online:
+            self._button_module = None
             self._set_fw_label(self.base_fw_lbl, "—", active=False)
             self._set_fw_label(self.motor_fw_lbl, "—", active=False)
             self._set_fw_label(self.wqr_fw_lbl, "—", active=False)
@@ -717,16 +738,17 @@ class OverviewView(Adw.PreferencesPage):
         self._set_fw_label(self.motor_fw_lbl, motor_fw or "Not available", active=bool(motor_fw))
         self._set_fw_label(self.wqr_fw_lbl, wqr_fw or "Not available", active=bool(wqr_fw))
 
+        self._button_module = info.get("button_module") or None
+        if self._rim_detected and self._rim_base_subtitle:
+            self.rim_row.set_subtitle(self._format_rim_subtitle())
+
         has_sys = bool(base_fw)
         self.caps_box.set_visible(has_sys)
         base_type = info.get("base_type")
         if base_type is not None:
-            pid = self.device.product_id if self.device else 0x0020
-            base_info = get_base_info(pid, base_type=base_type)
+            base_info = self._current_base_info(base_type=base_type)
             self.status_row.set_title(base_info["name"])
-            img_path = os.path.join(RESOURCES_DIR, "bases", base_info.get("image", "csl_dd.png"))
-            if os.path.isfile(img_path):
-                self.base_thumbnail.set_from_paintable(Gdk.Texture.new_from_file(Gio.File.new_for_path(img_path)))
+            self._update_base_thumbnail(base_info)
         if has_sys:
             boost_on = bool(info.get("boost_kit"))
             ff_on = bool(info.get("fullforce"))
@@ -749,8 +771,9 @@ class OverviewView(Adw.PreferencesPage):
             self.conn_badge.set_text("Online")
             self.conn_badge.remove_css_class("error")
             self.conn_badge.add_css_class("success")
-            base_info = get_base_info(self.device.product_id if self.device else 0x0020)
+            base_info = self._current_base_info()
             self.status_row.set_title(base_info["name"])
+            self._update_base_thumbnail(base_info)
             pid_hex = f"0x{self.device.product_id:04X}" if self.device else "0x0020"
             self.status_row.set_subtitle(f"Vendor ID: 0x0EB7 | Product ID: {pid_hex} | PC Mode (Red)")
             self.rim_row.set_subtitle(self.current_rim_info["subtitle"])
@@ -758,13 +781,16 @@ class OverviewView(Adw.PreferencesPage):
             self._set_fw_label(self.motor_fw_lbl, "Not available", active=False)
             self._set_fw_label(self.wqr_fw_lbl, "Not available", active=False)
         else:
+            self._button_module = None
+            self._rim_detected = False
             self.status_dot.remove_css_class("status-dot-online")
             self.status_dot.add_css_class("status-dot-offline")
             self.conn_badge.set_text("Disconnected")
             self.conn_badge.remove_css_class("success")
             self.conn_badge.add_css_class("error")
-            base_info = get_base_info(self.device.product_id if self.device else 0x0020)
+            base_info = self._current_base_info()
             self.status_row.set_title(base_info["name"])
+            self._update_base_thumbnail(base_info)
             self.status_row.set_subtitle("Hardware disconnected — connect USB or power on wheelbase")
             self.rim_row.set_subtitle("No steering wheel rim detected")
             self._set_fw_label(self.base_fw_lbl, "—", active=False)

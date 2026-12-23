@@ -293,6 +293,9 @@ class LedsView(Adw.PreferencesPage):
         if btn.get_active():
             self.telemetry_mgr.auto_detect_rpm = True
             self.telemetry_mgr.peak_rpm_seen = 0
+        else:
+            self.telemetry_mgr.auto_detect_rpm = False
+            self.telemetry_mgr.max_rpm = int(self.redline_spin.get_value())
 
     def _on_mode_changed(self, dropdown, param):
         idx = dropdown.get_selected()
