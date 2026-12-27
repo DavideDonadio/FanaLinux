@@ -49,7 +49,7 @@ for persistent installation, permissions and NixOS setup.
 | Overview | Hardware status, live base/motor/wireless-QR/rim firmware readback, Boost Kit & FullForce badges, kernel FFB driver install/update + version, live inputs, about and version |
 | Tuning | Full 17-parameter set (SEN/FF/FFS/NDP/NFR/NIN/INT/FEI/FOR/SPR/DPR/SHO/BLI/BRF/FUL/MPS/ACP), slots 1–5, disk presets with exact numeric entry + SEN quick-chips |
 | [Pedals](docs/PEDALS.md) | Software brake force (1–100%) for USB ClubSport V3, CSL Elite and CSL Loadcell pedals, with live input/output meters |
-| Profiles | Per-game auto-switching via `/proc` scan (Steam/Proton/Wine), auto telemetry start, fallback preset, one-click telemetry plugin install where needed |
+| Profiles | Per-game auto-switching via `/proc` scan (Steam/Proton/Wine), auto telemetry start, Alt-Tab FFB safety mute (`FF=0%` while unfocused with smooth ramp back), fallback preset, one-click telemetry plugin install where needed |
 | Dyn FFB | Speed-sensitive + reverse-safety damping overlays |
 | Vibration | ABS/engine/rev/suspension/TC/lock/spin/under-oversteer haptics with preview |
 | Display | RevLEDs, flag LEDs, OLED gear/speed |

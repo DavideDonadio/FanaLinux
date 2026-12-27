@@ -181,8 +181,11 @@ class FanatecBase:
         self._abort_vibration = False
         self._vibration_token = 0
         self.output_inhibited = False # Set by the emergency cutoff, no output until user action re-arms
+        self.ffb_muted = False        # Set while the active game is tabbed out (FF=0 hardware safety)
+        self._ffb_mute_token = 0
         self.active_sen = 900
         self.sen_auto = False
+        self._active_auto_sen = 0
         self.system_info: dict = {}
         self._last_profile: TuningProfile | None = None
         self._lock = threading.RLock()
@@ -360,6 +363,9 @@ class FanatecBase:
             self.system_info = {}
             self.hidraw_path = None
             self.sen_auto = False
+            self._active_auto_sen = 0
+            self.ffb_muted = False
+            self._ffb_mute_token = getattr(self, "_ffb_mute_token", 0) + 1
             self._last_profile = None
             self._abort_vibration = True
             self._vibration_token = getattr(self, "_vibration_token", 0) + 1
@@ -475,10 +481,17 @@ class FanatecBase:
         payload = [REPORT_ID_LEGACY_CMD] + CMD_DISPLAY_PREFIX + [0x00, 0x00, 0x00]
         self.write_report(payload)
 
-    def apply_tuning_profile(self, profile: TuningProfile, *, _preserve_auto: bool = False) -> bool:
+    def apply_tuning_profile(
+        self,
+        profile: TuningProfile,
+        *,
+        _preserve_auto: bool = False,
+        _allow_ff_write: bool = False,
+    ) -> bool:
         """Write all tuning attributes from the profile into the hardware registers."""
         if not _preserve_auto:
             self._last_profile = profile
+            self._active_auto_sen = 0
         try:
             sen_val = int(getattr(profile, "sen", 0))
         except (ValueError, TypeError):
@@ -523,10 +536,11 @@ class FanatecBase:
             except (ValueError, TypeError):
                 return default
 
+        ff_val = 0 if (getattr(self, "ffb_muted", False) and not _allow_ff_write) else max(0, min(100, safe_int("ff", 100)))
         reg_values = {
             "SLOT": slot,
             "SEN": raw_sen,
-            "FF": max(0, min(100, safe_int("ff", 100))),
+            "FF": ff_val,
             "FFS": 1 if bool(getattr(profile, "ffs", 1)) and str(getattr(profile, "ffs", 1)) not in ("0", "False") else 0,
             "NDP": max(0, min(100, safe_int("ndp", 50))),
             "NFR": max(0, min(100, safe_int("nfr", 0))),
@@ -579,8 +593,11 @@ class FanatecBase:
             try:
                 with open(path, "w") as f:
                     f.write(f"{target}\n")
-                if not preserve_auto:
+                if preserve_auto:
+                    self._active_auto_sen = target
+                else:
                     self.sen_auto = (target == 0)
+                    self._active_auto_sen = 0
                 self.active_sen = 900 if target == 0 else target
                 return True
             except OSError:
@@ -593,11 +610,92 @@ class FanatecBase:
             except TypeError:
                 updated = TuningProfile(sen=target)
             if self.apply_tuning_profile(updated, _preserve_auto=True):
-                if not preserve_auto:
+                if preserve_auto:
+                    self._active_auto_sen = target
+                else:
                     self.sen_auto = (target == 0)
+                    self._active_auto_sen = 0
                 return True
 
         return False
+
+    def _write_ff_strength(self, ff_pct: int) -> bool:
+        """Write wheelbase FF strength (0-100%) preserving active SEN/Auto-SEN."""
+        if not self.connected:
+            return False
+        clamped = max(0, min(100, int(ff_pct)))
+        for path in sorted(glob.glob("/sys/class/ftec_tuning/*/FF")):
+            try:
+                with open(path, "w") as f:
+                    f.write(f"{clamped}\n")
+                return True
+            except OSError:
+                continue
+
+        if self._last_profile is not None:
+            from dataclasses import replace
+            sen_to_keep = (
+                self._active_auto_sen
+                if (self.sen_auto and getattr(self, "_active_auto_sen", 0))
+                else self._last_profile.sen
+            )
+            try:
+                updated = replace(self._last_profile, ff=clamped, sen=sen_to_keep)
+            except TypeError:
+                updated = TuningProfile(ff=clamped, sen=sen_to_keep)
+            return self.apply_tuning_profile(updated, _preserve_auto=True, _allow_ff_write=True)
+        return False
+
+    def set_ffb_muted(self, muted: bool, *, ramp_steps: int = 4, ramp_step_s: float = 0.08) -> bool:
+        """Safety FFB mute (used when the active sim loses window focus).
+
+        When muted: drops hardware FF strength to 0% and zeroes active forces so
+        background game FFB cannot snap the wheel.
+        When unmuted: smoothly ramps FF back to the active profile's strength
+        (aborted immediately if muted again, emergency-stopped, or disconnected).
+        """
+        with self._lock:
+            self._ffb_mute_token = getattr(self, "_ffb_mute_token", 0) + 1
+            token = self._ffb_mute_token
+            if muted:
+                if self.ffb_muted:
+                    return True
+                self.ffb_muted = True
+                self.stop_all_forces()
+                ok = self._write_ff_strength(0) if self.connected else False
+                logger.info("Focus safety: muted wheelbase FFB (FF=0%)")
+                return ok
+
+            if not self.ffb_muted:
+                return True
+            self.ffb_muted = False
+            if not self.connected or self.output_inhibited:
+                return False
+            self.stop_all_forces()
+            target_ff = max(0, min(100, int(getattr(self._last_profile, "ff", 100))))
+
+        steps = max(1, int(ramp_steps))
+        if steps == 1 or ramp_step_s <= 0 or target_ff <= 0:
+            return self._write_ff_strength(target_ff)
+
+        def _ramp():
+            for i in range(1, steps + 1):
+                with self._lock:
+                    if (
+                        self._ffb_mute_token != token
+                        or self.ffb_muted
+                        or self.output_inhibited
+                        or not self.connected
+                    ):
+                        return
+                lvl = max(1, int(round(target_ff * (i / steps)))) if i < steps else target_ff
+                self._write_ff_strength(lvl)
+                if i < steps:
+                    time.sleep(ramp_step_s)
+            logger.info(f"Focus safety: restored wheelbase FFB (FF={target_ff}%)")
+
+        threading.Thread(target=_ramp, daemon=True, name="FFBRampThread").start()
+        return True
 
     def calibrate_center(self) -> bool:
         """Trigger hardware center calibration in wheelbase non-volatile memory.
@@ -642,7 +740,7 @@ class FanatecBase:
         # Check and write hold the same (reentrant) lock: no force can slip
         # between the inhibit gate and the HID write.
         with self._lock:
-            if self.output_inhibited:
+            if self.output_inhibited or (getattr(self, "ffb_muted", False) and level != 0):
                 return
             if self._fd is None or not self.connected:
                 return
@@ -661,7 +759,7 @@ class FanatecBase:
         strength: 0 to 100% (0 disables the spring).
         """
         with self._lock:
-            if self.output_inhibited:
+            if self.output_inhibited or (getattr(self, "ffb_muted", False) and strength > 0):
                 return
             if self._fd is None or not self.connected:
                 return
@@ -679,7 +777,7 @@ class FanatecBase:
         friction: 0 to 100% (0 disables friction).
         """
         with self._lock:
-            if self.output_inhibited:
+            if self.output_inhibited or (getattr(self, "ffb_muted", False) and friction > 0):
                 return
             if self._fd is None or not self.connected:
                 return
@@ -696,7 +794,7 @@ class FanatecBase:
         left, right: 0 to 255 intensity.
         """
         with self._lock:
-            if self.output_inhibited:
+            if self.output_inhibited or (getattr(self, "ffb_muted", False) and (left > 0 or right > 0)):
                 return
             if self._fd is None or not self.connected:
                 return

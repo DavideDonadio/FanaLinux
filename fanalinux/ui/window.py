@@ -18,6 +18,7 @@ from fanalinux.core.detector import GameDetector
 from fanalinux.core.device import FanatecBase, read_rim_fw
 from fanalinux.core import driver_setup
 from fanalinux.core.evdev_listener import EvdevListener, query_ff_effects
+from fanalinux.core.focus_monitor import GameFocusMonitor
 from fanalinux.core.hardware import get_base_info
 from fanalinux.core.pedals import detect_usb_pedals
 from fanalinux.core.presets import load_preset
@@ -56,6 +57,7 @@ class MainWindow(Adw.ApplicationWindow):
             on_game_started=self._on_game_started,
             on_game_stopped=self._on_game_stopped
         )
+        self.focus_monitor = GameFocusMonitor(on_focus_changed=self._on_game_focus_changed)
         # Last game that owned telemetry (guards direct A->B switches)
         self._last_game_id = None
         # Owner of the running telemetry session: a game id, or "manual".
@@ -115,7 +117,8 @@ class MainWindow(Adw.ApplicationWindow):
             telemetry_mgr=self.telemetry_mgr,
             detector=self.detector,
             on_toast_requested=self.show_toast,
-            on_preset_applied=self._on_preset_applied
+            on_preset_applied=self._on_preset_applied,
+            on_mute_ffb_changed=self._on_mute_ffb_setting_changed,
         )
         self.calibration_view = CalibrationView(
             self.device, on_toast_requested=self.show_toast,
@@ -271,6 +274,13 @@ class MainWindow(Adw.ApplicationWindow):
             self.telemetry_mgr.start(telemetry_type=telem_type)
             self._telemetry_owner = new_game_id
 
+        if getattr(self.detector, "mute_ffb_on_unfocus", True) and self.detector.active_pid:
+            self.focus_monitor.set_target_pid(self.detector.active_pid)
+        else:
+            self.focus_monitor.set_target_pid(None)
+            if self.device and getattr(self.device, "ffb_muted", False):
+                self.device.set_ffb_muted(False)
+
         self.profiles_view.update_status(game_info)
         toast_msg = f"Game Detected: {game_info['name']} → Loaded '{preset_name}'"
         if auto_telem:
@@ -289,6 +299,9 @@ class MainWindow(Adw.ApplicationWindow):
             logger.debug(f"Ignoring stale stop event for '{exiting_id}' (active: '{self._last_game_id}')")
             return False
         self._last_game_id = None
+        self.focus_monitor.set_target_pid(None)
+        if self.device and getattr(self.device, "ffb_muted", False):
+            self.device.set_ffb_muted(False, ramp_steps=1)
         self.leds_view.set_game_active(False)
         if self.telemetry_mgr.enabled and self._telemetry_owner in (None, exiting_id):
             self.telemetry_mgr.stop()
@@ -302,6 +315,21 @@ class MainWindow(Adw.ApplicationWindow):
         self.profiles_view.update_status(None)
         self.show_toast(f"{game_info['name']} exited → Restored '{fallback_preset}' preset")
         return False
+
+    def _on_game_focus_changed(self, focused: bool):
+        if not self.device or not self.device.connected:
+            return
+        if not getattr(self.detector, "mute_ffb_on_unfocus", True):
+            return
+        self.device.set_ffb_muted(not focused)
+
+    def _on_mute_ffb_setting_changed(self, enabled: bool):
+        if enabled and self.detector.enabled and self.detector.active_pid:
+            self.focus_monitor.set_target_pid(self.detector.active_pid)
+        else:
+            self.focus_monitor.set_target_pid(None)
+            if self.device and getattr(self.device, "ffb_muted", False):
+                self.device.set_ffb_muted(False)
 
     def _on_rim_changed(self, rim_info: dict):
         if hasattr(self, "calibration_view") and self.calibration_view:
@@ -401,6 +429,8 @@ class MainWindow(Adw.ApplicationWindow):
                 setattr(self, attr, None)
         self.calibration_view.on_disconnected()
         self.pedals_view.stop()
+        if hasattr(self, "focus_monitor") and self.focus_monitor:
+            self.focus_monitor.stop()
         if self.detector:
             self.detector.stop()
         if self.telemetry_mgr:

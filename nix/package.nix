@@ -9,6 +9,7 @@
   makeDesktopItem,
   xvfb-run,
   git,
+  xorg,
 }:
 
 python3Packages.buildPythonApplication {
@@ -29,7 +30,10 @@ python3Packages.buildPythonApplication {
   # Use the Python wrapper for both Python dependencies and GTK's runtime paths.
   dontWrapGApps = true;
   preFixup = ''
-    makeWrapperArgs+=( "''${gappsWrapperArgs[@]}" )
+    makeWrapperArgs+=(
+      "''${gappsWrapperArgs[@]}"
+      --prefix PATH : "${lib.makeBinPath [ xorg.xprop ]}"
+    )
   '';
 
   checkPhase = ''

@@ -26,13 +26,15 @@ class ProfilesView(Adw.PreferencesPage):
         telemetry_mgr,
         detector: GameDetector,
         on_toast_requested: Callable[[str], None] | None = None,
-        on_preset_applied: Callable[[str], None] | None = None
+        on_preset_applied: Callable[[str], None] | None = None,
+        on_mute_ffb_changed: Callable[[bool], None] | None = None,
     ):
         super().__init__()
         self.device = device
         self.detector = detector
         self.on_toast_requested = on_toast_requested
         self.on_preset_applied = on_preset_applied
+        self.on_mute_ffb_changed = on_mute_ffb_changed
 
         self._preset_dropdowns = []
         self._game_expanders = []
@@ -77,6 +79,21 @@ class ProfilesView(Adw.PreferencesPage):
         self.auto_switch.connect("state-set", self._on_auto_switch_toggled)
         auto_toggle_row.add_suffix(self.auto_switch)
         status_group.add(auto_toggle_row)
+
+        # Safety Toggle: Zero FFB when tabbed out of active game
+        mute_row = Adw.ActionRow()
+        mute_row.set_title("Mute FFB When Tabbed Out")
+        mute_row.set_subtitle("Sets wheelbase FF to 0% while the active game loses focus to prevent sudden wheel snaps")
+        mute_img = Gtk.Image.new_from_icon_name("security-high-symbolic")
+        mute_img.set_pixel_size(32)
+        mute_row.add_prefix(mute_img)
+
+        self.mute_ffb_switch = Gtk.Switch()
+        self.mute_ffb_switch.set_active(getattr(self.detector, "mute_ffb_on_unfocus", True))
+        self.mute_ffb_switch.set_valign(Gtk.Align.CENTER)
+        self.mute_ffb_switch.connect("state-set", self._on_mute_ffb_toggled)
+        mute_row.add_suffix(self.mute_ffb_switch)
+        status_group.add(mute_row)
 
         # Fallback Preset Selection
         fallback_row = Adw.ActionRow()
@@ -578,9 +595,21 @@ class ProfilesView(Adw.PreferencesPage):
     def _on_auto_switch_toggled(self, switch, state):
         self.detector.enabled = switch.get_active()
         self.detector.save_config()
+        if not self.detector.enabled and self.on_mute_ffb_changed:
+            self.on_mute_ffb_changed(False)
         if self.on_toast_requested:
             status = "enabled" if self.detector.enabled else "disabled"
             self.on_toast_requested(f"Auto-Profile switching {status}")
+
+    def _on_mute_ffb_toggled(self, switch, state):
+        enabled = bool(switch.get_active())
+        self.detector.mute_ffb_on_unfocus = enabled
+        self.detector.save_config()
+        if self.on_mute_ffb_changed:
+            self.on_mute_ffb_changed(enabled)
+        if self.on_toast_requested:
+            status = "enabled" if enabled else "disabled"
+            self.on_toast_requested(f"Mute FFB when tabbed out {status}")
 
     def _on_fallback_changed(self, dropdown, param):
         if self._refreshing:

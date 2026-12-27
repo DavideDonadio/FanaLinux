@@ -207,6 +207,7 @@ class GameDetector:
 
         # Load configuration
         self._enabled = True
+        self.mute_ffb_on_unfocus = True
         self._poll_interval = 1.5
         self.fallback_preset = "Default"
         self.game_mappings: dict[str, dict[str, Any]] = {}
@@ -256,6 +257,7 @@ class GameDetector:
                 raw_version = int(data.get("config_version", 3))
                 self.config_version = max(3, raw_version)
                 self.enabled = bool(data.get("enabled", True))
+                self.mute_ffb_on_unfocus = bool(data.get("mute_ffb_on_unfocus", True))
                 self.poll_interval = data.get("poll_interval", 1.5)
                 self.fallback_preset = str(data.get("fallback_preset", "Default"))
                 self.game_mappings = data.get("game_mappings", {})
@@ -309,6 +311,7 @@ class GameDetector:
         data = {
             "config_version": self.config_version,
             "enabled": self.enabled,
+            "mute_ffb_on_unfocus": self.mute_ffb_on_unfocus,
             "poll_interval": self.poll_interval,
             "fallback_preset": self.fallback_preset,
             "game_mappings": self.game_mappings,
